@@ -12,7 +12,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Đăng nhập Cookie (WKWebView)") {
+                Section {
                     ForEach(Platform.allCases) { platform in
                         HStack {
                             Image(systemName: platform.symbolName)
@@ -42,6 +42,10 @@ struct SettingsView: View {
                             .font(.caption)
                         }
                     }
+                } header: {
+                    Text("Đăng nhập Cookie (tùy chọn)")
+                } footer: {
+                    Text("Video/ảnh công khai không cần đăng nhập. Chỉ dùng mục này cho bài ẩn, giới hạn độ tuổi, hoặc khi nền tảng ép đăng nhập (ví dụ RedNote, Instagram, Facebook).")
                 }
 
                 Section("Tối ưu hiệu năng (iPhone SE 2020)") {
