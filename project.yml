@@ -33,6 +33,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.hainguyen.murph
         INFOPLIST_FILE: Murph/Info.plist
         CODE_SIGN_ENTITLEMENTS: Murph/Murph.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
         SWIFT_EMIT_LOC_STRINGS: "YES"
     dependencies:
