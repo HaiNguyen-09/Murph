@@ -12,7 +12,7 @@
 - **GalleryEngine (`gallery-dl` kiểu iOS):** Tải album ảnh tuần tự từng ảnh một, lọc watermark RedNote/X `:orig`, retry + bỏ qua ảnh lỗi để không dừng cả album.
 - **RedNote (`RedNoteExtractor` kiểu `XHS-Downloader`):** Giữ `xsec_token`, đọc `window.__INITIAL_STATE__`, lọc URL sạch khỏi đoạn text chia sẻ, fallback `WKWebView` smart-polling.
 - **7 nền tảng:** YouTube, TikTok, X (Twitter), RedNote (Xiaohongshu), SoundCloud, Instagram, Facebook.
-- **Tải không cần đăng nhập** cho mọi nội dung công khai. Mục **Đăng nhập Cookie** trong Cài đặt chỉ dùng tùy chọn cho video ẩn/18+ hoặc nền tảng ép `/login`.
+- **Chế độ tải khách thuần túy (pure guest, không cần/không lưu tài khoản).** Tất cả request & `WKWebView` dự phòng đều chạy ẩn danh (`nonPersistent`).
 
 ## Build `.ipa` bằng GitHub Actions
 1. Vào tab **Actions** trên GitHub repo `HaiNguyen-09/Murph`.

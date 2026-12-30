@@ -40,7 +40,7 @@ final class AppLogger: ObservableObject {
     private let maxEntries = 400
 
     private init() {
-        entries.append(LogEntry(timestamp: Date(), level: .info, category: "App", message: "Murph v2.1 sẵn sàng (FFmpeg 9.1.1 • No JIT)."))
+        entries.append(LogEntry(timestamp: Date(), level: .info, category: "App", message: "Murph v2.2 sẵn sàng (Guest • FFmpeg 9.1.1 • No JIT)."))
     }
 
     func append(level: LogLevel, category: String, message: String) {

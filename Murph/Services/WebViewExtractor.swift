@@ -61,7 +61,7 @@ final class WebViewExtractor: NSObject, WKNavigationDelegate {
 
     private func loadPage(url: URL, mobileUserAgent: Bool, timeout: TimeInterval) async throws -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
 

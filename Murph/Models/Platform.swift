@@ -48,19 +48,7 @@ enum Platform: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    var loginURL: URL {
-        switch self {
-        case .youtube: URL(string: "https://m.youtube.com")!
-        case .tiktok: URL(string: "https://www.tiktok.com/login")!
-        case .x: URL(string: "https://x.com/i/flow/login")!
-        case .rednote: URL(string: "https://www.rednote.com/login")!
-        case .soundcloud: URL(string: "https://soundcloud.com/signin")!
-        case .instagram: URL(string: "https://www.instagram.com/accounts/login/")!
-        case .facebook: URL(string: "https://m.facebook.com/login")!
-        }
-    }
-
-    var cookieDomains: [String] {
+    var domains: [String] {
         switch self {
         case .youtube: ["youtube.com", "google.com"]
         case .tiktok: ["tiktok.com"]
@@ -75,7 +63,7 @@ enum Platform: String, CaseIterable, Identifiable, Codable {
     static func detect(from url: URL) -> Platform? {
         guard let host = url.host?.lowercased() else { return nil }
         for platform in Platform.allCases {
-            if platform.cookieDomains.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+            if platform.domains.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
                 return platform
             }
         }

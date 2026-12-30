@@ -35,7 +35,8 @@ final class InstagramExtractor: MediaExtractor {
            let data = raw.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if (dict["loginRequired"] as? Bool) == true {
-                throw ExtractorError.loginRequired(.instagram)
+                AppLogger.warn("Instagram", "Instagram chuyển hướng sang /accounts/login đối với guest.")
+                throw ExtractorError.blockedByPlatform(.instagram, "Instagram ép chuyển hướng đăng nhập.")
             }
             let title = (dict["title"] as? String) ?? "Instagram Media"
             let videos = (dict["videos"] as? [String]) ?? []
@@ -56,11 +57,8 @@ final class InstagramExtractor: MediaExtractor {
             }
         }
 
-        if await CookieStore.shared.hasCookies(for: .instagram) {
-            throw ExtractorError.noMediaFound
-        } else {
-            throw ExtractorError.loginRequired(.instagram)
-        }
+        AppLogger.error("Instagram", "Không lấy được media ở chế độ guest.")
+        throw ExtractorError.blockedByPlatform(.instagram, "Instagram giới hạn truy cập khách cho bài viết này.")
     }
 
     private func parseHTML(html: String, sourceURL: URL) -> MediaInfo? {

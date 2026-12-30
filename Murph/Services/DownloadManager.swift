@@ -108,8 +108,6 @@ final class DownloadManager: ObservableObject {
         }
 
         do {
-            await CookieStore.shared.syncFromWebView()
-
             let info: MediaInfo
             let chosenFormat: MediaFormat?
             var galleryImages: [MediaFormat] = []
@@ -289,16 +287,11 @@ final class DownloadManager: ObservableObject {
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
         let host = url.host?.lowercased() ?? ""
-        let isGoogleVideo = host.contains("googlevideo.com")
 
-        // Attempt 1: normal GET; Attempt 2 (if HTTP 403): retry with Range header & minimal headers.
+        // Attempt 1: normal stateless guest GET; Attempt 2 (if HTTP 403): retry with Range header.
         for attempt in 1...2 {
             var request = URLRequest(url: url, timeoutInterval: 60)
             request.setValue(ExtractorHTTP.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-            // Never leak web cookies onto googlevideo.com CDN URLs (instant HTTP 403 for IOS/ANDROID_VR clients).
-            if !isGoogleVideo, let cookie = await CookieStore.shared.cookieHeader(for: url) {
-                request.setValue(cookie, forHTTPHeaderField: "Cookie")
-            }
             for (key, value) in headers {
                 request.setValue(value, forHTTPHeaderField: key)
             }

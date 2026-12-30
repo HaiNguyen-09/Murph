@@ -20,7 +20,6 @@ struct MurphApp: App {
                     }
                 }
                 .task {
-                    await CookieStore.shared.syncFromWebView()
                     downloadManager.consumePendingSharedURLs()
                 }
         }

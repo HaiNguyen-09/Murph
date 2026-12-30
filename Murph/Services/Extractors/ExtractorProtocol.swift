@@ -3,7 +3,7 @@ import Foundation
 enum ExtractorError: LocalizedError {
     case invalidURL
     case unsupportedPlatform
-    case loginRequired(Platform)
+    case blockedByPlatform(Platform, String)
     case noMediaFound
     case network(String)
     case parseFailed(String)
@@ -14,8 +14,8 @@ enum ExtractorError: LocalizedError {
             "Link không hợp lệ. Hãy kiểm tra lại URL."
         case .unsupportedPlatform:
             "Chưa hỗ trợ nền tảng này (hiện hỗ trợ YouTube, TikTok, X, RedNote, SoundCloud, Instagram, Facebook)."
-        case .loginRequired(let platform):
-            "\(platform.displayName) yêu cầu đăng nhập. Vào Cài đặt → Đăng nhập Cookie để tiếp tục."
+        case .blockedByPlatform(let platform, let reason):
+            "\(platform.displayName) chặn truy cập khách (guest): \(reason)"
         case .noMediaFound:
             "Không tìm thấy video, ảnh hoặc nhạc có thể tải từ link này."
         case .network(let msg):
@@ -43,9 +43,6 @@ enum ExtractorHTTP {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("en-US,en;q=0.9,vi;q=0.8", forHTTPHeaderField: "Accept-Language")
-        if let cookie = await CookieStore.shared.cookieHeader(for: url) {
-            request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        }
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -66,9 +63,6 @@ enum ExtractorHTTP {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        if let cookie = await CookieStore.shared.cookieHeader(for: url) {
-            request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        }
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }

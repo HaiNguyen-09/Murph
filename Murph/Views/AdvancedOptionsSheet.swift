@@ -145,7 +145,6 @@ struct AdvancedOptionsSheet: View {
         isLoading = true
         errorMessage = nil
         do {
-            await CookieStore.shared.syncFromWebView()
             let info = try await ExtractorRouter.shared.extract(url: sourceURL)
             mediaInfo = info
         } catch {

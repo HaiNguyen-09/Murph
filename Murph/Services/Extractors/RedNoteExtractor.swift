@@ -63,7 +63,8 @@ final class RedNoteExtractor: MediaExtractor {
            let data = raw.data(using: .utf8),
            let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if (payload["loginRequired"] as? Bool) == true {
-                throw ExtractorError.loginRequired(.rednote)
+                AppLogger.warn("RedNote", "RedNote chuyển hướng /login đối với truy cập guest.")
+                throw ExtractorError.blockedByPlatform(.rednote, "RedNote ép chuyển hướng sang trang đăng nhập.")
             }
             if let stateDict = payload["state"] as? [String: Any],
                let info = buildMediaInfo(fromState: stateDict, sourceURL: normalizedURL) {
@@ -95,11 +96,8 @@ final class RedNoteExtractor: MediaExtractor {
             }
         }
 
-        if await CookieStore.shared.hasCookies(for: .rednote) {
-            throw ExtractorError.noMediaFound
-        } else {
-            throw ExtractorError.loginRequired(.rednote)
-        }
+        AppLogger.error("RedNote", "Không lấy được media ở chế độ guest (có thể bị chặn chống bot/login wall).")
+        throw ExtractorError.blockedByPlatform(.rednote, "Trang yêu cầu phiên truy cập hoặc chặn bot.")
     }
 
     private func normalizeRedNoteURL(_ url: URL) -> URL {

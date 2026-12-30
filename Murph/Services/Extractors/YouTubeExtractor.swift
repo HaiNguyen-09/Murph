@@ -1,8 +1,12 @@
 import Foundation
 
-/// Full YouTube extractor combining InnerTube profiles (ANDROID_VR, TV_EMBED, IOS, MWEB, WEB),
-/// no-JIT JavaScriptCore `signatureCipher` + `n`-param deciphering, and live HTTP 403 probing
-/// so Murph automatically picks a client whose `googlevideo.com` URLs actually return 200/206.
+/// Pure guest YouTube extractor (zero login, zero cookies, zero JIT):
+/// 1. Fetches watch page HTML to obtain guest `VISITOR_DATA`, `playerJS`, and `ytInitialPlayerResponse`.
+/// 2. Calls InnerTube `/youtubei/v1/player` with `X-Goog-Visitor-Id` across multiple guest clients
+///    (`ANDROID_VR`, `IOS`, `ANDROID`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`, `WEB_EMBEDDED_PLAYER`, `MWEB`, `WEB`).
+/// 3. Deciphers `signatureCipher` & `n` throttling tokens via JavaScriptCore interpreter mode.
+/// 4. Probes candidate stream URLs with `Range: bytes=0-1` to skip HTTP 403 profiles automatically.
+/// 5. Falls back to watch-page `ytInitialPlayerResponse`, then headless guest `WKWebView` embed page.
 final class YouTubeExtractor: MediaExtractor {
     let platform: Platform = .youtube
 
@@ -12,11 +16,9 @@ final class YouTubeExtractor: MediaExtractor {
         let userAgent: String
         let osName: String?
         let osVersion: String?
-        let attachCookies: Bool
         let extraContext: [String: Any]
     }
 
-    // Order optimized to avoid HTTP 403 / PO-token enforcement on non-cookie public downloads.
     private let profiles: [ClientProfile] = [
         ClientProfile(
             name: "ANDROID_VR",
@@ -24,7 +26,22 @@ final class YouTubeExtractor: MediaExtractor {
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             osName: "Android",
             osVersion: "12L",
-            attachCookies: false,
+            extraContext: [:]
+        ),
+        ClientProfile(
+            name: "IOS",
+            version: "20.10.4",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+            osName: "iPhone",
+            osVersion: "18.3.2.22D82",
+            extraContext: [:]
+        ),
+        ClientProfile(
+            name: "ANDROID",
+            version: "20.10.38",
+            userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US; Pixel 8) gzip",
+            osName: "Android",
+            osVersion: "14",
             extraContext: [:]
         ),
         ClientProfile(
@@ -33,17 +50,15 @@ final class YouTubeExtractor: MediaExtractor {
             userAgent: ExtractorHTTP.desktopUserAgent,
             osName: nil,
             osVersion: nil,
-            attachCookies: false,
             extraContext: ["thirdParty": ["embedUrl": "https://www.youtube.com/"]]
         ),
         ClientProfile(
-            name: "IOS",
-            version: "20.10.4",
-            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
-            osName: "iPhone",
-            osVersion: "18.3.2.22D82",
-            attachCookies: false,
-            extraContext: [:]
+            name: "WEB_EMBEDDED_PLAYER",
+            version: "1.20260115.01.00",
+            userAgent: ExtractorHTTP.desktopUserAgent,
+            osName: nil,
+            osVersion: nil,
+            extraContext: ["thirdParty": ["embedUrl": "https://www.youtube.com/"]]
         ),
         ClientProfile(
             name: "MWEB",
@@ -51,7 +66,6 @@ final class YouTubeExtractor: MediaExtractor {
             userAgent: ExtractorHTTP.defaultUserAgent,
             osName: nil,
             osVersion: nil,
-            attachCookies: true,
             extraContext: [:]
         ),
         ClientProfile(
@@ -60,7 +74,6 @@ final class YouTubeExtractor: MediaExtractor {
             userAgent: ExtractorHTTP.desktopUserAgent,
             osName: nil,
             osVersion: nil,
-            attachCookies: true,
             extraContext: [:]
         )
     ]
@@ -71,12 +84,26 @@ final class YouTubeExtractor: MediaExtractor {
             throw ExtractorError.invalidURL
         }
 
-        AppLogger.info("YouTube", "Bắt đầu trích xuất video ID \(videoID)")
-        var cachedWatchHTML: String?
-        var cachedPlayerJS: String?
+        AppLogger.info("YouTube", "Guest mode — bắt đầu trích xuất video ID \(videoID)")
+
+        // Pre-fetch watch page once to extract guest VISITOR_DATA, playerJS URL, and fallback player JSON.
+        var watchHTML: String?
+        var visitorData: String?
+        if let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
+           let (htmlData, resp) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent),
+           (200..<300).contains(resp.statusCode) {
+            watchHTML = String(data: htmlData, encoding: .utf8)
+            if let html = watchHTML {
+                visitorData = ExtractorHTTP.firstRegexMatch(in: html, pattern: #""VISITOR_DATA"\s*:\s*"([^"]+)""#)
+                    ?? ExtractorHTTP.firstRegexMatch(in: html, pattern: #""visitorData"\s*:\s*"([^"]+)""#)
+                AppLogger.info("YouTube", "Watch page OK (visitorData: \(visitorData != nil ? "có" : "không"))")
+            }
+        }
+
+        var playerJS: String? = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
+        AppLogger.info("YouTube", "playerJS: \(playerJS != nil ? "\(playerJS!.count) chars" : "nil")")
 
         var fallbackInfo: MediaInfo?
-        var lastError: Error?
 
         for profile in profiles {
             do {
@@ -84,8 +111,9 @@ final class YouTubeExtractor: MediaExtractor {
                     videoID: videoID,
                     sourceURL: url,
                     profile: profile,
-                    watchHTML: &cachedWatchHTML,
-                    playerJS: &cachedPlayerJS
+                    visitorData: visitorData,
+                    watchHTML: &watchHTML,
+                    playerJS: &playerJS
                 ) else {
                     continue
                 }
@@ -94,31 +122,88 @@ final class YouTubeExtractor: MediaExtractor {
                     fallbackInfo = info
                 }
 
-                // Probe one non-HLS format URL with a 2-byte Range GET to catch HTTP 403 immediately!
                 if let sample = info.formats.first(where: { !$0.isHLS }) {
                     let probeStatus = await probeStream(sample)
-                    AppLogger.info("YouTube", "Profile \(profile.name) probe HTTP \(probeStatus) (\(info.formats.count) formats)")
+                    AppLogger.info("YouTube", "\(profile.name) probe HTTP \(probeStatus) (\(info.formats.count) formats)")
                     if (200..<300).contains(probeStatus) {
-                        AppLogger.ok("YouTube", "Chọn profile \(profile.name) — '\(info.title)'")
+                        AppLogger.ok("YouTube", "Chọn \(profile.name) — '\(info.title)'")
                         return info
-                    } else {
-                        AppLogger.warn("YouTube", "Profile \(profile.name) bị HTTP \(probeStatus), thử profile kế tiếp...")
                     }
+                    AppLogger.warn("YouTube", "\(profile.name) bị HTTP \(probeStatus), thử client khác...")
                 } else {
-                    AppLogger.ok("YouTube", "Chọn profile \(profile.name) (HLS)")
+                    AppLogger.ok("YouTube", "Chọn \(profile.name) (HLS)")
                     return info
                 }
             } catch {
-                AppLogger.warn("YouTube", "Profile \(profile.name) lỗi: \(error.localizedDescription)")
-                lastError = error
+                AppLogger.warn("YouTube", "\(profile.name) lỗi: \(error.localizedDescription)")
+            }
+        }
+
+        // Fallback 1: parse embedded ytInitialPlayerResponse directly from watch HTML
+        if let html = watchHTML,
+           let rawJSON = ExtractorHTTP.extractJSONObject(after: "var ytInitialPlayerResponse = ", in: html)
+            ?? ExtractorHTTP.extractJSONObject(after: "ytInitialPlayerResponse = ", in: html),
+           let data = rawJSON.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let info = parsePlayerJSON(json, sourceURL: url, profileName: "WATCH_HTML", userAgent: ExtractorHTTP.desktopUserAgent, playerJS: playerJS) {
+            if let sample = info.formats.first(where: { !$0.isHLS }) {
+                let status = await probeStream(sample)
+                AppLogger.info("YouTube", "WATCH_HTML probe HTTP \(status)")
+                if (200..<300).contains(status) {
+                    AppLogger.ok("YouTube", "Chọn WATCH_HTML — '\(info.title)'")
+                    return info
+                }
+            } else {
+                return info
+            }
+            if fallbackInfo == nil { fallbackInfo = info }
+        }
+
+        // Fallback 2: guest WKWebView embed page (non-persistent, zero login)
+        if let embedURL = URL(string: "https://www.youtube.com/embed/\(videoID)") {
+            let pollJS = """
+            (function() {
+                try {
+                    if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
+                        return JSON.stringify({ ready: true, player: window.ytInitialPlayerResponse });
+                    }
+                    var v = document.querySelector('video');
+                    if (v && (v.currentSrc || v.src) && (v.currentSrc || v.src).indexOf('blob:') !== 0) {
+                        return JSON.stringify({ ready: true, videoURL: v.currentSrc || v.src, title: document.title });
+                    }
+                    return JSON.stringify({ ready: false });
+                } catch (e) {
+                    return JSON.stringify({ ready: true, error: String(e) });
+                }
+            })();
+            """
+            if let raw = try? await WebViewExtractor.shared.loadAndPoll(url: embedURL, pollJavascript: pollJS, mobileUserAgent: true, maxWait: 7.0, pollInterval: 0.45),
+               let data = raw.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let playerDict = dict["player"] as? [String: Any],
+                   let info = parsePlayerJSON(playerDict, sourceURL: url, profileName: "EMBED_WEBVIEW", userAgent: ExtractorHTTP.defaultUserAgent, playerJS: playerJS) {
+                    AppLogger.ok("YouTube", "Chọn EMBED_WEBVIEW — '\(info.title)'")
+                    return info
+                }
+                if let vStr = dict["videoURL"] as? String, let vURL = URL(string: vStr) {
+                    AppLogger.ok("YouTube", "Chọn EMBED_WEBVIEW direct video")
+                    return MediaInfo(
+                        sourceURL: url,
+                        platform: .youtube,
+                        title: (dict["title"] as? String) ?? "YouTube Video",
+                        formats: [MediaFormat(label: "Video MP4", kind: .video, fileExtension: "mp4", url: vURL)]
+                    )
+                }
             }
         }
 
         if let fallbackInfo {
-            AppLogger.warn("YouTube", "Tất cả profile đều fail probe; trả về fallback '\(fallbackInfo.title)' để thử tải.")
+            AppLogger.warn("YouTube", "Không profile nào trả HTTP 200/206 khi probe; thử tải fallback '\(fallbackInfo.title)'...")
             return fallbackInfo
         }
-        throw lastError ?? ExtractorError.noMediaFound
+
+        AppLogger.error("YouTube", "Tất cả guest client (InnerTube + HTML + WKWebView) đều bị YouTube chặn cho video \(videoID).")
+        throw ExtractorError.blockedByPlatform(.youtube, "YouTube chặn truy cập guest (anti-bot/IP hoặc video riêng tư/giới hạn tuổi).")
     }
 
     private func probeStream(_ format: MediaFormat) async -> Int {
@@ -161,6 +246,7 @@ final class YouTubeExtractor: MediaExtractor {
         videoID: String,
         sourceURL: URL,
         profile: ClientProfile,
+        visitorData: String?,
         watchHTML: inout String?,
         playerJS: inout String?
     ) async throws -> MediaInfo? {
@@ -176,6 +262,7 @@ final class YouTubeExtractor: MediaExtractor {
         ]
         if let osName = profile.osName { clientDict["osName"] = osName }
         if let osVersion = profile.osVersion { clientDict["osVersion"] = osVersion }
+        if let visitorData { clientDict["visitorData"] = visitorData }
 
         var contextDict: [String: Any] = ["client": clientDict]
         for (k, v) in profile.extraContext {
@@ -193,8 +280,8 @@ final class YouTubeExtractor: MediaExtractor {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
-        if profile.attachCookies, let cookie = await CookieStore.shared.cookieHeader(for: endpoint) {
-            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        if let visitorData {
+            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -206,6 +293,27 @@ final class YouTubeExtractor: MediaExtractor {
             return nil
         }
 
+        if let streaming = json["streamingData"] as? [String: Any],
+           hasCipherOrNParam(in: streaming),
+           playerJS == nil {
+            if watchHTML == nil,
+               let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
+               let (htmlData, _) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent) {
+                watchHTML = String(data: htmlData, encoding: .utf8)
+            }
+            playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
+        }
+
+        return parsePlayerJSON(json, sourceURL: sourceURL, profileName: profile.name, userAgent: profile.userAgent, playerJS: playerJS)
+    }
+
+    private func parsePlayerJSON(
+        _ json: [String: Any],
+        sourceURL: URL,
+        profileName: String,
+        userAgent: String,
+        playerJS: String?
+    ) -> MediaInfo? {
         let details = json["videoDetails"] as? [String: Any]
         let title = (details?["title"] as? String) ?? "YouTube Video"
         let author = details?["author"] as? String
@@ -219,31 +327,17 @@ final class YouTubeExtractor: MediaExtractor {
             if let playability = json["playabilityStatus"] as? [String: Any] {
                 let status = (playability["status"] as? String) ?? "UNKNOWN"
                 let reason = (playability["reason"] as? String) ?? ""
-                AppLogger.warn("YouTube", "\(profile.name) playability=\(status) \(reason)")
-                if status == "LOGIN_REQUIRED" {
-                    throw ExtractorError.loginRequired(.youtube)
-                }
+                AppLogger.warn("YouTube", "\(profileName) playability=\(status) \(reason)")
             }
             return nil
         }
 
-        let needsPlayerJS = hasCipherOrNParam(in: streaming)
-        if needsPlayerJS && playerJS == nil {
-            if watchHTML == nil,
-               let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
-               let (htmlData, _) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent) {
-                watchHTML = String(data: htmlData, encoding: .utf8)
-            }
-            playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
-            AppLogger.info("YouTube", "playerJS loaded: \(playerJS != nil ? "\(playerJS!.count) chars" : "nil")")
-        }
-
         var headers: [String: String] = [
-            "User-Agent": profile.userAgent,
+            "User-Agent": userAgent,
             "Accept": "*/*",
             "Accept-Language": "en-US,en;q=0.9"
         ]
-        if profile.name == "WEB" || profile.name == "MWEB" || profile.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
+        if profileName.contains("WEB") || profileName.contains("TV") || profileName == "WATCH_HTML" {
             headers["Origin"] = "https://www.youtube.com"
             headers["Referer"] = "https://www.youtube.com/"
         }
