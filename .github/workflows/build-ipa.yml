@@ -7,65 +7,73 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 25
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select latest Xcode
+      - name: Download XcodeGen (macOS binary)
         run: |
-          echo "Installed Xcode versions:"
-          ls -d /Applications/Xcode*.app || true
-          LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
-          echo "Selecting: $LATEST_XCODE"
-          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-          xcodebuild -version
+          mkdir -p .tools
+          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d .tools
+          chmod +x .tools/xcodegen/bin/xcodegen
+          rm -f /tmp/xcodegen.zip
 
-      - name: Install XcodeGen
+      - name: Build Murph with xcodebuild on ARM64 Linux (iDroid)
+        id: idroid
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+        with:
+          prepare-swiftpm: "false"
+          enable-network: "false"
+          command: |
+            set -e
+            mkdir -p /work/workspace/build
+            /work/workspace/.tools/xcodegen/bin/xcodegen generate --spec /work/workspace/project.yml --project /work/workspace
+
+            set +e
+            xcodebuild \
+              -project /work/workspace/Murph.xcodeproj \
+              -scheme Murph \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath /work/workspace/build/dd \
+              -disableAutomaticPackageResolution \
+              -skipPackageUpdates \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=YES \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              build > /work/workspace/build/xcodebuild.log 2>&1
+            EXIT_CODE=$?
+            set -e
+            exit $EXIT_CODE
+
+      - name: Show xcodebuild log and error annotations
+        if: always()
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Build Murph (unsigned iphoneos Release)
-        run: |
-          mkdir -p build
-          set +e
-          xcodebuild \
-            -project Murph.xcodeproj \
-            -scheme Murph \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build/DerivedData \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build > build/xcodebuild.log 2>&1
-          EXIT_CODE=$?
-          set -e
-          cat build/xcodebuild.log
-          if [ $EXIT_CODE -ne 0 ]; then
-            grep -E "error:" build/xcodebuild.log | head -n 20 | while IFS= read -r line; do
+          if [ -f build/xcodebuild.log ]; then
+            cat build/xcodebuild.log
+            grep -E "error:" build/xcodebuild.log | head -n 25 | while IFS= read -r line; do
               echo "::error::$line"
             done
-            exit $EXIT_CODE
           fi
 
       - name: Package Murph.ipa
+        if: success()
         run: |
-          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Murph.app"
+          APP_PATH="build/dd/Build/Products/Release-iphoneos/Murph.app"
           if [ ! -d "$APP_PATH" ]; then
-            echo "Murph.app not found at $APP_PATH"
+            echo "::error::Murph.app not found at $APP_PATH"
+            find build/dd/Build/Products -maxdepth 3 || true
             exit 1
           fi
+          rm -rf build/Payload build/Murph.ipa
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/Murph.app
           cd build
@@ -73,8 +81,13 @@ jobs:
           ls -lh Murph.ipa
 
       - name: Upload Murph.ipa artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Murph-unsigned-ipa
           path: build/Murph.ipa
           retention-days: 14
+
+      - name: Cleanup iDroid bind mount
+        if: always() && steps.idroid.outputs.cleanup != ''
+        run: bash "${{ steps.idroid.outputs.cleanup }}"
