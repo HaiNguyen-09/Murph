@@ -2,13 +2,45 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
+    @ObservedObject private var ytAuth = YouTubeAuth.shared
 
+    @State private var showYouTubeLogin = false
     @State private var cacheSizeText: String = "0 MB"
     @State private var scriptStatusMessage: String?
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack {
+                        Image(systemName: "play.rectangle.fill")
+                            .foregroundStyle(.red)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("YouTube")
+                            Text(ytAuth.isSignedIn ? "Đã đăng nhập (tự dùng khi guest bị chặn)" : "Đang dùng chế độ khách (guest)")
+                                .font(.caption2)
+                                .foregroundStyle(ytAuth.isSignedIn ? .green : .secondary)
+                        }
+                        Spacer()
+                        if ytAuth.isSignedIn {
+                            Button("Đăng xuất", role: .destructive) {
+                                Task { await ytAuth.signOut() }
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                        }
+                        Button(ytAuth.isSignedIn ? "Đổi" : "Đăng nhập") {
+                            showYouTubeLogin = true
+                        }
+                        .buttonStyle(.glass)
+                        .font(.caption)
+                    }
+                } header: {
+                    Text("Tài khoản YouTube (tùy chọn)")
+                } footer: {
+                    Text("App luôn thử tải kiểu khách (guest) trước. Chỉ khi YouTube chặn bot theo IP/4G mới dùng phiên đăng nhập này. Các nền tảng khác không cần đăng nhập.")
+                }
+
                 Section {
                     Toggle("Chế độ nhẹ (1 tác vụ, QoS thấp)", isOn: $settings.lowPowerModeSE)
                     Stepper("Giới hạn luồng FFmpeg: \(settings.ffmpegThreads)", value: $settings.ffmpegThreads, in: 1...2)
@@ -66,13 +98,19 @@ struct SettingsView: View {
                         refreshCacheSize()
                         AppLogger.info("Cache", "Đã dọn thư mục cache tạm.")
                     }
-                    Text("Chế độ tải khách (guest, không lưu tài khoản). Video & ảnh tự lưu vào Ảnh. Nhạc/audio lưu vào Tệp → Trên iPhone của tôi → Murph → Murph Audio.")
+                    Text("Video & ảnh tự lưu vào Ảnh. Nhạc/audio lưu vào Tệp → Trên iPhone của tôi → Murph → Murph Audio.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Setting")
+            .sheet(isPresented: $showYouTubeLogin, onDismiss: {
+                Task { await ytAuth.syncFromWebView() }
+            }) {
+                YouTubeLoginView()
+            }
             .task {
+                await ytAuth.syncFromWebView()
                 refreshCacheSize()
             }
         }

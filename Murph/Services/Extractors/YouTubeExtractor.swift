@@ -229,13 +229,135 @@ final class YouTubeExtractor: MediaExtractor {
             }
         }
 
+        // Fallback 3: Optional authenticated YouTube session (used ONLY when guest access is blocked and user signed in).
+        if await YouTubeAuth.shared.isSignedIn {
+            AppLogger.info("YouTube", "Guest bị chặn — thử lại bằng tài khoản YouTube đã đăng nhập...")
+            let authProfiles = profiles.filter { $0.isWebFamily }
+            for profile in authProfiles {
+                if let info = try? await fetchInnerTubeAuthenticated(
+                    videoID: videoID,
+                    sourceURL: url,
+                    profile: profile,
+                    playerJS: &playerJS,
+                    watchHTML: &watchHTML
+                ) {
+                    if let sample = info.formats.first(where: { !$0.isHLS }) {
+                        let status = await probeStream(sample)
+                        AppLogger.info("YouTube", "AUTH \(profile.name) probe HTTP \(status)")
+                        if (200..<300).contains(status) {
+                            AppLogger.ok("YouTube", "Chọn AUTH \(profile.name) — '\(info.title)'")
+                            return info
+                        }
+                    } else {
+                        return info
+                    }
+                    if fallbackInfo == nil { fallbackInfo = info }
+                }
+            }
+        }
+
         if let fallbackInfo {
             AppLogger.warn("YouTube", "Không profile nào trả HTTP 200/206 khi probe; thử tải fallback '\(fallbackInfo.title)'...")
             return fallbackInfo
         }
 
-        AppLogger.error("YouTube", "Tất cả guest client (InnerTube + HTML + WKWebView) đều bị YouTube chặn cho video \(videoID).")
-        throw ExtractorError.blockedByPlatform(.youtube, "YouTube chặn truy cập guest (anti-bot/IP hoặc video riêng tư/giới hạn tuổi).")
+        AppLogger.error("YouTube", "Tất cả client đều bị YouTube chặn cho video \(videoID).")
+        throw ExtractorError.blockedByPlatform(.youtube, "YouTube chặn truy cập (anti-bot/IP). Bạn có thể đăng nhập YouTube trong tab Setting để thử lại.")
+    }
+
+    private func fetchInnerTubeAuthenticated(
+        videoID: String,
+        sourceURL: URL,
+        profile: ClientProfile,
+        playerJS: inout String?,
+        watchHTML: inout String?
+    ) async throws -> MediaInfo? {
+        guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+            return nil
+        }
+
+        let origin = "https://www.youtube.com"
+        let cookieHeader = await YouTubeAuth.shared.cookieHeader(for: endpoint)
+        let authHeader = await YouTubeAuth.shared.sapisidHashAuthorization(origin: origin)
+
+        let clientDict: [String: Any] = [
+            "clientName": profile.name,
+            "clientVersion": profile.version,
+            "hl": "en",
+            "gl": "US"
+        ]
+        let body: [String: Any] = [
+            "videoId": videoID,
+            "context": ["client": clientDict],
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        ]
+
+        var request = URLRequest(url: endpoint, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        if let cookieHeader { request.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        if let authHeader { request.setValue(authHeader, forHTTPHeaderField: "Authorization") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { return nil }
+        AppLogger.info("YouTube", "AUTH InnerTube \(profile.name) HTTP \(http.statusCode)")
+        guard (200..<300).contains(http.statusCode),
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        if let streaming = json["streamingData"] as? [String: Any],
+           hasCipherOrNParam(in: streaming),
+           playerJS == nil {
+            if watchHTML == nil,
+               let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
+               let (htmlData, _) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent) {
+                watchHTML = String(data: htmlData, encoding: .utf8)
+            }
+            playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
+        }
+
+        guard let info = parsePlayerJSON(json, sourceURL: sourceURL, profileName: "AUTH_\(profile.name)", userAgent: profile.userAgent, playerJS: playerJS) else {
+            return nil
+        }
+
+        // Attach YouTube session cookie only to authenticated web-family streams.
+        guard let cookieHeader else { return info }
+        let updatedFormats = info.formats.map { fmt -> MediaFormat in
+            var h = fmt.headers
+            h["Cookie"] = cookieHeader
+            return MediaFormat(
+                id: fmt.id,
+                label: fmt.label,
+                kind: fmt.kind,
+                fileExtension: fmt.fileExtension,
+                url: fmt.url,
+                audioURL: fmt.audioURL,
+                width: fmt.width,
+                height: fmt.height,
+                bitrate: fmt.bitrate,
+                codec: fmt.codec,
+                isHLS: fmt.isHLS,
+                headers: h
+            )
+        }
+        return MediaInfo(
+            id: info.id,
+            sourceURL: info.sourceURL,
+            platform: info.platform,
+            title: info.title,
+            author: info.author,
+            thumbnailURL: info.thumbnailURL,
+            duration: info.duration,
+            formats: updatedFormats,
+            images: info.images
+        )
     }
 
     private func probeStream(_ format: MediaFormat) async -> Int {
@@ -286,7 +408,7 @@ final class YouTubeExtractor: MediaExtractor {
             return nil
         }
 
-        var clientDict: [String: Any] = [
+        let clientDict: [String: Any] = [
             "clientName": profile.name,
             "clientVersion": profile.version,
             "hl": "en",

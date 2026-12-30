@@ -20,6 +20,7 @@ struct MurphApp: App {
                     }
                 }
                 .task {
+                    await YouTubeAuth.shared.syncFromWebView()
                     downloadManager.consumePendingSharedURLs()
                 }
         }
