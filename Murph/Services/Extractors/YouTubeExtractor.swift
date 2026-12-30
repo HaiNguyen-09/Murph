@@ -232,14 +232,69 @@ final class YouTubeExtractor: MediaExtractor {
         // Fallback 3: Optional authenticated YouTube session (used ONLY when guest access is blocked and user signed in).
         if await YouTubeAuth.shared.isSignedIn {
             AppLogger.info("YouTube", "Guest bị chặn — thử lại bằng tài khoản YouTube đã đăng nhập...")
+            let origin = "https://www.youtube.com"
+            var authVisitorData: String?
+            var authWatchHTML: String?
+            var signatureTimestamp: Int?
+
+            // 3a. Fetch authenticated watch page HTML first (often already has full ytInitialPlayerResponse + matching visitorData!)
+            if let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
+               let cookieHeader = await YouTubeAuth.shared.cookieHeader(for: watchURL) {
+                var req = URLRequest(url: watchURL, timeoutInterval: 20)
+                req.setValue(ExtractorHTTP.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+                req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+                if let (htmlData, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode),
+                   let html = String(data: htmlData, encoding: .utf8) {
+                    authWatchHTML = html
+                    authVisitorData = ExtractorHTTP.firstRegexMatch(in: html, pattern: #""VISITOR_DATA"\s*:\s*"([^"]+)""#)
+                        ?? ExtractorHTTP.firstRegexMatch(in: html, pattern: #""visitorData"\s*:\s*"([^"]+)""#)
+                    AppLogger.info("YouTube", "AUTH watch HTML OK (visitorData: \(authVisitorData != nil ? "có" : "không"))")
+
+                    if playerJS == nil {
+                        playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: html)
+                    }
+                    if let js = playerJS,
+                       let stsStr = ExtractorHTTP.firstRegexMatch(in: js, pattern: #"signatureTimestamp\s*[:=]\s*(\d+)"#) {
+                        signatureTimestamp = Int(stsStr)
+                        AppLogger.info("YouTube", "AUTH signatureTimestamp=\(signatureTimestamp ?? 0)")
+                    }
+
+                    if let rawJSON = ExtractorHTTP.extractJSONObject(after: "var ytInitialPlayerResponse = ", in: html)
+                        ?? ExtractorHTTP.extractJSONObject(after: "ytInitialPlayerResponse = ", in: html),
+                       let data = rawJSON.data(using: .utf8),
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let info = parsePlayerJSON(json, sourceURL: url, profileName: "AUTH_WATCH_HTML", userAgent: ExtractorHTTP.desktopUserAgent, playerJS: playerJS) {
+                        let attached = attachCookieHeader(cookieHeader, to: info)
+                        if let sample = attached.formats.first(where: { !$0.isHLS }) {
+                            let status = await probeStream(sample)
+                            AppLogger.info("YouTube", "AUTH_WATCH_HTML probe HTTP \(status) (\(attached.formats.count) formats)")
+                            if (200..<300).contains(status) {
+                                AppLogger.ok("YouTube", "Chọn AUTH_WATCH_HTML — '\(attached.title)'")
+                                return attached
+                            }
+                        } else {
+                            return attached
+                        }
+                        if fallbackInfo == nil { fallbackInfo = attached }
+                    }
+                }
+            }
+
+            // 3b. Authenticated InnerTube with X-Goog-AuthUser, X-Origin, visitorData, and signatureTimestamp (fixes UNPLAYABLE).
             let authProfiles = profiles.filter { $0.isWebFamily }
             for profile in authProfiles {
                 if let info = try? await fetchInnerTubeAuthenticated(
                     videoID: videoID,
                     sourceURL: url,
                     profile: profile,
+                    origin: origin,
+                    visitorData: authVisitorData,
+                    signatureTimestamp: signatureTimestamp,
                     playerJS: &playerJS,
-                    watchHTML: &watchHTML
+                    watchHTML: authWatchHTML
                 ) {
                     if let sample = info.formats.first(where: { !$0.isHLS }) {
                         let status = await probeStream(sample)
@@ -269,29 +324,43 @@ final class YouTubeExtractor: MediaExtractor {
         videoID: String,
         sourceURL: URL,
         profile: ClientProfile,
+        origin: String,
+        visitorData: String?,
+        signatureTimestamp: Int?,
         playerJS: inout String?,
-        watchHTML: inout String?
+        watchHTML: String?
     ) async throws -> MediaInfo? {
         guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             return nil
         }
 
-        let origin = "https://www.youtube.com"
         let cookieHeader = await YouTubeAuth.shared.cookieHeader(for: endpoint)
         let authHeader = await YouTubeAuth.shared.sapisidHashAuthorization(origin: origin)
 
-        let clientDict: [String: Any] = [
+        var clientDict: [String: Any] = [
             "clientName": profile.name,
             "clientVersion": profile.version,
             "hl": "en",
             "gl": "US"
         ]
-        let body: [String: Any] = [
+        if let visitorData {
+            clientDict["visitorData"] = visitorData
+        }
+
+        var body: [String: Any] = [
             "videoId": videoID,
             "context": ["client": clientDict],
             "contentCheckOk": true,
             "racyCheckOk": true
         ]
+        if let sts = signatureTimestamp {
+            body["playbackContext"] = [
+                "contentPlaybackContext": [
+                    "signatureTimestamp": sts,
+                    "referer": "https://www.youtube.com/watch?v=\(videoID)"
+                ]
+            ]
+        }
 
         var request = URLRequest(url: endpoint, timeoutInterval: 20)
         request.httpMethod = "POST"
@@ -300,6 +369,10 @@ final class YouTubeExtractor: MediaExtractor {
         request.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
         request.setValue(origin, forHTTPHeaderField: "Origin")
+        request.setValue(origin, forHTTPHeaderField: "X-Origin")
+        request.setValue("0", forHTTPHeaderField: "X-Goog-AuthUser")
+        request.setValue("https://www.youtube.com/watch?v=\(videoID)", forHTTPHeaderField: "Referer")
+        if let visitorData { request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id") }
         if let cookieHeader { request.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
         if let authHeader { request.setValue(authHeader, forHTTPHeaderField: "Authorization") }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -315,11 +388,6 @@ final class YouTubeExtractor: MediaExtractor {
         if let streaming = json["streamingData"] as? [String: Any],
            hasCipherOrNParam(in: streaming),
            playerJS == nil {
-            if watchHTML == nil,
-               let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
-               let (htmlData, _) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent) {
-                watchHTML = String(data: htmlData, encoding: .utf8)
-            }
             playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
         }
 
@@ -327,8 +395,11 @@ final class YouTubeExtractor: MediaExtractor {
             return nil
         }
 
-        // Attach YouTube session cookie only to authenticated web-family streams.
         guard let cookieHeader else { return info }
+        return attachCookieHeader(cookieHeader, to: info)
+    }
+
+    private func attachCookieHeader(_ cookieHeader: String, to info: MediaInfo) -> MediaInfo {
         let updatedFormats = info.formats.map { fmt -> MediaFormat in
             var h = fmt.headers
             h["Cookie"] = cookieHeader
