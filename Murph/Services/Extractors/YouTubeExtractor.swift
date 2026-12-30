@@ -1,79 +1,105 @@
 import Foundation
 
-/// Pure guest YouTube extractor (zero login, zero cookies, zero JIT):
-/// 1. Fetches watch page HTML to obtain guest `VISITOR_DATA`, `playerJS`, and `ytInitialPlayerResponse`.
-/// 2. Calls InnerTube `/youtubei/v1/player` with `X-Goog-Visitor-Id` across multiple guest clients
-///    (`ANDROID_VR`, `IOS`, `ANDROID`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`, `WEB_EMBEDDED_PLAYER`, `MWEB`, `WEB`).
-/// 3. Deciphers `signatureCipher` & `n` throttling tokens via JavaScriptCore interpreter mode.
-/// 4. Probes candidate stream URLs with `Range: bytes=0-1` to skip HTTP 403 profiles automatically.
-/// 5. Falls back to watch-page `ytInitialPlayerResponse`, then headless guest `WKWebView` embed page.
+/// Pure guest YouTube extractor verified live against YouTube InnerTube:
+/// - Does NOT cross-contaminate desktop WEB `visitorData` into native `ANDROID` / `IOS` clients.
+/// - Sends matching `X-YouTube-Client-Name`, `X-YouTube-Client-Version`, `deviceMake`, `deviceModel`, `androidSdkVersion`.
+/// - Lazy-loads watch page HTML & 3MB `playerJS` only when deciphering is actually needed (saves 4G & SE 2020 RAM).
+/// - Probes candidate stream URLs with `Range: bytes=0-1` to guarantee HTTP 200/206 before returning.
 final class YouTubeExtractor: MediaExtractor {
     let platform: Platform = .youtube
 
     private struct ClientProfile {
         let name: String
+        let clientID: String
         let version: String
         let userAgent: String
         let osName: String?
         let osVersion: String?
+        let deviceMake: String?
+        let deviceModel: String?
+        let androidSdkVersion: Int?
+        let isWebFamily: Bool
         let extraContext: [String: Any]
     }
 
+    // Verified live order: ANDROID and IOS pass HTTP 206 cleanly without web visitorData or PO token.
     private let profiles: [ClientProfile] = [
         ClientProfile(
-            name: "ANDROID_VR",
-            version: "1.62.27",
-            userAgent: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            osName: "Android",
-            osVersion: "12L",
-            extraContext: [:]
-        ),
-        ClientProfile(
-            name: "IOS",
-            version: "20.10.4",
-            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
-            osName: "iPhone",
-            osVersion: "18.3.2.22D82",
-            extraContext: [:]
-        ),
-        ClientProfile(
             name: "ANDROID",
+            clientID: "3",
             version: "20.10.38",
             userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US; Pixel 8) gzip",
             osName: "Android",
             osVersion: "14",
+            deviceMake: "Google",
+            deviceModel: "Pixel 8",
+            androidSdkVersion: 34,
+            isWebFamily: false,
             extraContext: [:]
         ),
         ClientProfile(
-            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            version: "2.0",
-            userAgent: ExtractorHTTP.desktopUserAgent,
-            osName: nil,
-            osVersion: nil,
-            extraContext: ["thirdParty": ["embedUrl": "https://www.youtube.com/"]]
+            name: "IOS",
+            clientID: "5",
+            version: "20.10.4",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+            osName: "iPhone",
+            osVersion: "18.3.2.22D82",
+            deviceMake: "Apple",
+            deviceModel: "iPhone16,2",
+            androidSdkVersion: nil,
+            isWebFamily: false,
+            extraContext: [:]
         ),
         ClientProfile(
-            name: "WEB_EMBEDDED_PLAYER",
-            version: "1.20260115.01.00",
-            userAgent: ExtractorHTTP.desktopUserAgent,
+            name: "ANDROID_VR",
+            clientID: "28",
+            version: "1.62.27",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            osName: "Android",
+            osVersion: "12L",
+            deviceMake: "Oculus",
+            deviceModel: "Quest 3",
+            androidSdkVersion: 32,
+            isWebFamily: false,
+            extraContext: [:]
+        ),
+        ClientProfile(
+            name: "TVHTML5",
+            clientID: "7",
+            version: "7.20250312.16.00",
+            userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
             osName: nil,
             osVersion: nil,
-            extraContext: ["thirdParty": ["embedUrl": "https://www.youtube.com/"]]
+            deviceMake: nil,
+            deviceModel: nil,
+            androidSdkVersion: nil,
+            isWebFamily: true,
+            extraContext: [:]
         ),
         ClientProfile(
             name: "MWEB",
+            clientID: "2",
             version: "2.20260115.01.00",
             userAgent: ExtractorHTTP.defaultUserAgent,
             osName: nil,
             osVersion: nil,
+            deviceMake: nil,
+            deviceModel: nil,
+            androidSdkVersion: nil,
+            isWebFamily: true,
             extraContext: [:]
         ),
         ClientProfile(
             name: "WEB",
+            clientID: "1",
             version: "2.20260115.01.00",
             userAgent: ExtractorHTTP.desktopUserAgent,
             osName: nil,
             osVersion: nil,
+            deviceMake: nil,
+            deviceModel: nil,
+            androidSdkVersion: nil,
+            isWebFamily: true,
             extraContext: [:]
         )
     ]
@@ -86,32 +112,38 @@ final class YouTubeExtractor: MediaExtractor {
 
         AppLogger.info("YouTube", "Guest mode — bắt đầu trích xuất video ID \(videoID)")
 
-        // Pre-fetch watch page once to extract guest VISITOR_DATA, playerJS URL, and fallback player JSON.
+        // Lazy-loaded only if needed by web clients or ciphered URLs.
         var watchHTML: String?
-        var visitorData: String?
-        if let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
-           let (htmlData, resp) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent),
-           (200..<300).contains(resp.statusCode) {
-            watchHTML = String(data: htmlData, encoding: .utf8)
-            if let html = watchHTML {
-                visitorData = ExtractorHTTP.firstRegexMatch(in: html, pattern: #""VISITOR_DATA"\s*:\s*"([^"]+)""#)
-                    ?? ExtractorHTTP.firstRegexMatch(in: html, pattern: #""visitorData"\s*:\s*"([^"]+)""#)
-                AppLogger.info("YouTube", "Watch page OK (visitorData: \(visitorData != nil ? "có" : "không"))")
-            }
-        }
-
-        var playerJS: String? = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
-        AppLogger.info("YouTube", "playerJS: \(playerJS != nil ? "\(playerJS!.count) chars" : "nil")")
+        var webVisitorData: String?
+        var playerJS: String?
 
         var fallbackInfo: MediaInfo?
 
-        for profile in profiles {
+        for (index, profile) in profiles.enumerated() {
+            if index > 0 {
+                // Small pause to avoid triggering YouTube burst rate-limiting on 4G.
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+
+            if profile.isWebFamily && watchHTML == nil {
+                if let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
+                   let (htmlData, resp) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent),
+                   (200..<300).contains(resp.statusCode) {
+                    watchHTML = String(data: htmlData, encoding: .utf8)
+                    if let html = watchHTML {
+                        webVisitorData = ExtractorHTTP.firstRegexMatch(in: html, pattern: #""VISITOR_DATA"\s*:\s*"([^"]+)""#)
+                            ?? ExtractorHTTP.firstRegexMatch(in: html, pattern: #""visitorData"\s*:\s*"([^"]+)""#)
+                        AppLogger.info("YouTube", "Lazy watch page OK (visitorData: \(webVisitorData != nil ? "có" : "không"))")
+                    }
+                }
+            }
+
             do {
                 guard let info = try await fetchInnerTube(
                     videoID: videoID,
                     sourceURL: url,
                     profile: profile,
-                    visitorData: visitorData,
+                    visitorData: profile.isWebFamily ? webVisitorData : nil,
                     watchHTML: &watchHTML,
                     playerJS: &playerJS
                 ) else {
@@ -139,7 +171,7 @@ final class YouTubeExtractor: MediaExtractor {
             }
         }
 
-        // Fallback 1: parse embedded ytInitialPlayerResponse directly from watch HTML
+        // Fallback 1: embedded ytInitialPlayerResponse from watch HTML
         if let html = watchHTML,
            let rawJSON = ExtractorHTTP.extractJSONObject(after: "var ytInitialPlayerResponse = ", in: html)
             ?? ExtractorHTTP.extractJSONObject(after: "ytInitialPlayerResponse = ", in: html),
@@ -262,6 +294,9 @@ final class YouTubeExtractor: MediaExtractor {
         ]
         if let osName = profile.osName { clientDict["osName"] = osName }
         if let osVersion = profile.osVersion { clientDict["osVersion"] = osVersion }
+        if let deviceMake = profile.deviceMake { clientDict["deviceMake"] = deviceMake }
+        if let deviceModel = profile.deviceModel { clientDict["deviceModel"] = deviceModel }
+        if let androidSdkVersion = profile.androidSdkVersion { clientDict["androidSdkVersion"] = androidSdkVersion }
         if let visitorData { clientDict["visitorData"] = visitorData }
 
         var contextDict: [String: Any] = ["client": clientDict]
@@ -280,6 +315,8 @@ final class YouTubeExtractor: MediaExtractor {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
         if let visitorData {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
@@ -302,6 +339,7 @@ final class YouTubeExtractor: MediaExtractor {
                 watchHTML = String(data: htmlData, encoding: .utf8)
             }
             playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
+            AppLogger.info("YouTube", "Lazy playerJS: \(playerJS != nil ? "\(playerJS!.count) chars" : "nil")")
         }
 
         return parsePlayerJSON(json, sourceURL: sourceURL, profileName: profile.name, userAgent: profile.userAgent, playerJS: playerJS)
