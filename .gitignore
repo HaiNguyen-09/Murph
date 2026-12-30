@@ -9,3 +9,5 @@ DerivedData/
 *.dSYM
 xcuserdata/
 .swiftpm/
+Vendor/
+.tools/

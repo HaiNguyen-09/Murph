@@ -1,5 +1,7 @@
 import Foundation
 
+/// Full RedNote / Xiaohongshu extractor modeled after XHS-Downloader,
+/// with watermark-free CDN normalization and smart polling WKWebView fallback (zero JIT).
 final class RedNoteExtractor: MediaExtractor {
     let platform: Platform = .rednote
 
@@ -7,41 +9,57 @@ final class RedNoteExtractor: MediaExtractor {
         let resolvedURL = await ExtractorHTTP.resolveRedirect(url: url)
         let normalizedURL = normalizeRedNoteURL(resolvedURL)
 
-        // 1. Fast path: HTTP + shared cookies -> parse window.__INITIAL_STATE__
-        if let (data, response) = try? await ExtractorHTTP.get(
-            url: normalizedURL,
-            userAgent: ExtractorHTTP.defaultUserAgent,
-            extraHeaders: ["Referer": "https://www.rednote.com/"]
-        ),
-           let finalURL = response.url,
-           !finalURL.path.contains("/login"),
-           let html = String(data: data, encoding: .utf8),
-           let info = parseInitialState(from: html, sourceURL: normalizedURL) {
-            return info
+        // 1. Fast HTTP path (tries both mobile & desktop headers + optional saved cookies)
+        for ua in [ExtractorHTTP.defaultUserAgent, ExtractorHTTP.desktopUserAgent] {
+            if let (data, response) = try? await ExtractorHTTP.get(
+                url: normalizedURL,
+                userAgent: ua,
+                extraHeaders: ["Referer": "https://www.rednote.com/"]
+            ),
+               let finalURL = response.url,
+               !finalURL.path.contains("/login"),
+               let html = String(data: data, encoding: .utf8),
+               let info = parseInitialState(from: html, sourceURL: normalizedURL) {
+                return info
+            }
         }
 
-        // 2. Resilient no-JIT path: Headless WKWebView with shared cookies (avoids /login & x-s/x-t signing)
-        let js = """
+        // 2. Smart polling headless WKWebView fallback (bypasses x-s/x-t signing without JIT)
+        let pollJS = """
         (function() {
             try {
                 if (location.pathname.indexOf('/login') !== -1) {
-                    return JSON.stringify({ loginRequired: true });
+                    return JSON.stringify({ ready: true, loginRequired: true });
                 }
-                if (window.__INITIAL_STATE__) {
-                    return JSON.stringify({ state: window.__INITIAL_STATE__ });
+                if (window.__INITIAL_STATE__ && window.__INITIAL_STATE__.note && window.__INITIAL_STATE__.note.noteDetailMap) {
+                    var keys = Object.keys(window.__INITIAL_STATE__.note.noteDetailMap);
+                    if (keys.length > 0) {
+                        return JSON.stringify({ ready: true, state: window.__INITIAL_STATE__ });
+                    }
                 }
                 var videos = Array.from(document.querySelectorAll('video')).map(function(v) { return v.currentSrc || v.src; }).filter(Boolean);
                 var ogVideo = (document.querySelector('meta[property="og:video"]') || {}).content || '';
                 if (ogVideo) videos.push(ogVideo);
-                var imgs = Array.from(document.querySelectorAll('meta[property="og:image"]')).map(function(m) { return m.content; }).filter(Boolean);
-                return JSON.stringify({ title: document.title, videos: videos, images: imgs });
+                var imgs = Array.from(document.querySelectorAll('img[src*="xhscdn.com"], meta[property="og:image"]'))
+                    .map(function(el) { return el.content || el.src; })
+                    .filter(Boolean);
+                if (videos.length > 0 || imgs.length > 0) {
+                    return JSON.stringify({ ready: true, title: document.title, videos: videos, images: imgs });
+                }
+                return JSON.stringify({ ready: false });
             } catch (e) {
-                return JSON.stringify({ error: String(e) });
+                return JSON.stringify({ ready: true, error: String(e) });
             }
         })();
         """
 
-        if let raw = try? await WebViewExtractor.shared.loadAndEvaluate(url: normalizedURL, javascript: js, mobileUserAgent: true, waitAfterLoad: 2.0) as? String,
+        if let raw = try? await WebViewExtractor.shared.loadAndPoll(
+            url: normalizedURL,
+            pollJavascript: pollJS,
+            mobileUserAgent: true,
+            maxWait: 10.0,
+            pollInterval: 0.45
+        ),
            let data = raw.data(using: .utf8),
            let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if (payload["loginRequired"] as? Bool) == true {
@@ -51,22 +69,29 @@ final class RedNoteExtractor: MediaExtractor {
                let info = buildMediaInfo(fromState: stateDict, sourceURL: normalizedURL) {
                 return info
             }
+
             let videos = (payload["videos"] as? [String]) ?? []
             let imgs = (payload["images"] as? [String]) ?? []
             let title = (payload["title"] as? String) ?? "RedNote Media"
+            let headers = ["Referer": "https://www.rednote.com/"]
             var formats: [MediaFormat] = []
             var images: [MediaFormat] = []
-            let headers = ["Referer": "https://www.rednote.com/"]
+            var seen = Set<String>()
+
             for v in videos {
-                guard let vURL = URL(string: normalizeMediaScheme(v)) else { continue }
-                formats.append(MediaFormat(label: "Video MP4", kind: .video, fileExtension: "mp4", url: vURL, headers: headers))
+                let clean = normalizeMediaScheme(v)
+                guard !seen.contains(clean), let vURL = URL(string: clean) else { continue }
+                seen.insert(clean)
+                formats.append(MediaFormat(label: "Video MP4 (Gốc)", kind: .video, fileExtension: "mp4", url: vURL, headers: headers))
             }
-            for (i, img) in imgs.enumerated() {
-                guard let iURL = URL(string: normalizeMediaScheme(img)) else { continue }
-                images.append(MediaFormat(label: "Ảnh \(i + 1)", kind: .image, fileExtension: "jpg", url: iURL, headers: headers))
+            for img in imgs {
+                let clean = GalleryEngine.cleanRedNoteImageURL(img)
+                guard !clean.contains("avatar"), !clean.contains("icon"), !seen.contains(clean), let iURL = URL(string: clean) else { continue }
+                seen.insert(clean)
+                images.append(MediaFormat(label: "Ảnh gốc \(images.count + 1)", kind: .image, fileExtension: "jpg", url: iURL, headers: headers))
             }
             if !formats.isEmpty || !images.isEmpty {
-                return MediaInfo(sourceURL: normalizedURL, platform: .rednote, title: title, formats: formats, images: images)
+                return MediaInfo(sourceURL: normalizedURL, platform: .rednote, title: title, thumbnailURL: images.first?.url, formats: formats, images: images)
             }
         }
 
@@ -77,7 +102,6 @@ final class RedNoteExtractor: MediaExtractor {
         }
     }
 
-    /// Preserves note ID and xsec_token across rednote.com / xiaohongshu.com /discovery/item/ and /explore/.
     private func normalizeRedNoteURL(_ url: URL) -> URL {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         var kept = URLComponents()
@@ -127,7 +151,6 @@ final class RedNoteExtractor: MediaExtractor {
         var images: [MediaFormat] = []
         var thumbURL: URL?
 
-        // Video stream extraction
         if let video = note["video"] as? [String: Any],
            let media = video["media"] as? [String: Any],
            let stream = media["stream"] as? [String: Any] {
@@ -148,22 +171,26 @@ final class RedNoteExtractor: MediaExtractor {
                         width: width,
                         height: height,
                         bitrate: variant["videoBitrate"] as? Int,
+                        codec: codecKey.uppercased(),
                         headers: headers
                     ))
                 }
             }
         }
 
-        // Image gallery extraction
         if let imageList = note["imageList"] as? [[String: Any]] {
-            for (index, img) in imageList.enumerated() {
+            var seen = Set<String>()
+            for img in imageList {
                 let rawURL = (img["urlDefault"] as? String)
-                    ?? (img["urlPre"] as? String)
                     ?? (img["infoList"] as? [[String: Any]])?.last?["url"] as? String
-                guard let rawURL, let imgURL = URL(string: normalizeMediaScheme(rawURL)) else { continue }
+                    ?? (img["urlPre"] as? String)
+                guard let rawURL else { continue }
+                let clean = GalleryEngine.cleanRedNoteImageURL(rawURL)
+                guard !seen.contains(clean), let imgURL = URL(string: clean) else { continue }
+                seen.insert(clean)
                 if thumbURL == nil { thumbURL = imgURL }
                 images.append(MediaFormat(
-                    label: "Ảnh \(index + 1)",
+                    label: "Ảnh gốc \(images.count + 1)",
                     kind: .image,
                     fileExtension: "jpg",
                     url: imgURL,

@@ -12,11 +12,11 @@ final class InstagramExtractor: MediaExtractor {
             return info
         }
 
-        // Headless WKWebView fallback using saved login cookies
-        let js = """
+        // Headless WKWebView smart polling fallback using optional saved cookies
+        let pollJS = """
         (function() {
             if (location.pathname.indexOf('/accounts/login') !== -1) {
-                return JSON.stringify({ loginRequired: true });
+                return JSON.stringify({ ready: true, loginRequired: true });
             }
             var videos = Array.from(document.querySelectorAll('video')).map(function(v) { return v.currentSrc || v.src; }).filter(Boolean);
             var ogVideo = (document.querySelector('meta[property="og:video"]') || {}).content || '';
@@ -24,11 +24,14 @@ final class InstagramExtractor: MediaExtractor {
             var imgs = Array.from(document.querySelectorAll('article img')).map(function(i) { return i.src; }).filter(function(s) { return s && s.indexOf('s150x150') === -1; });
             var ogImage = (document.querySelector('meta[property="og:image"]') || {}).content || '';
             if (imgs.length === 0 && ogImage) imgs.push(ogImage);
-            return JSON.stringify({ title: document.title, videos: videos, images: imgs });
+            if (videos.length > 0 || imgs.length > 0) {
+                return JSON.stringify({ ready: true, title: document.title, videos: videos, images: imgs });
+            }
+            return JSON.stringify({ ready: false });
         })();
         """
 
-        if let raw = try? await WebViewExtractor.shared.loadAndEvaluate(url: url, javascript: js, mobileUserAgent: true, waitAfterLoad: 2.0) as? String,
+        if let raw = try? await WebViewExtractor.shared.loadAndPoll(url: url, pollJavascript: pollJS, mobileUserAgent: true, maxWait: 8.5, pollInterval: 0.45),
            let data = raw.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if (dict["loginRequired"] as? Bool) == true {

@@ -1,5 +1,7 @@
 import Foundation
 
+/// Full YouTube extractor combining InnerTube profiles (IOS, ANDROID_VR, TV_EMBED, MWEB, WEB)
+/// with no-JIT JavaScriptCore `signatureCipher` + `n`-param deciphering (`YouTubeSignatureSolver`).
 final class YouTubeExtractor: MediaExtractor {
     let platform: Platform = .youtube
 
@@ -9,6 +11,7 @@ final class YouTubeExtractor: MediaExtractor {
         let userAgent: String
         let osName: String?
         let osVersion: String?
+        let extraContext: [String: Any]
     }
 
     private let profiles: [ClientProfile] = [
@@ -17,21 +20,40 @@ final class YouTubeExtractor: MediaExtractor {
             version: "20.10.4",
             userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
             osName: "iPhone",
-            osVersion: "18.3.2.22D82"
+            osVersion: "18.3.2.22D82",
+            extraContext: [:]
         ),
         ClientProfile(
             name: "ANDROID_VR",
             version: "1.62.27",
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             osName: "Android",
-            osVersion: "12L"
+            osVersion: "12L",
+            extraContext: [:]
+        ),
+        ClientProfile(
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            version: "2.0",
+            userAgent: ExtractorHTTP.desktopUserAgent,
+            osName: nil,
+            osVersion: nil,
+            extraContext: ["thirdParty": ["embedUrl": "https://www.youtube.com/"]]
+        ),
+        ClientProfile(
+            name: "MWEB",
+            version: "2.20260115.01.00",
+            userAgent: ExtractorHTTP.defaultUserAgent,
+            osName: nil,
+            osVersion: nil,
+            extraContext: [:]
         ),
         ClientProfile(
             name: "WEB",
             version: "2.20260115.01.00",
             userAgent: ExtractorHTTP.desktopUserAgent,
             osName: nil,
-            osVersion: nil
+            osVersion: nil,
+            extraContext: [:]
         )
     ]
 
@@ -40,17 +62,38 @@ final class YouTubeExtractor: MediaExtractor {
             throw ExtractorError.invalidURL
         }
 
+        // Fetch watch page HTML once lazily only if a ciphered stream appears.
+        var cachedWatchHTML: String?
+        var cachedPlayerJS: String?
+
+        var bestInfo: MediaInfo?
         var lastError: Error?
+
         for profile in profiles {
             do {
-                if let info = try await fetchInnerTube(videoID: videoID, sourceURL: url, profile: profile) {
-                    return info
+                if let info = try await fetchInnerTube(
+                    videoID: videoID,
+                    sourceURL: url,
+                    profile: profile,
+                    watchHTML: &cachedWatchHTML,
+                    playerJS: &cachedPlayerJS
+                ) {
+                    if bestInfo == nil || info.formats.count > (bestInfo?.formats.count ?? 0) {
+                        bestInfo = info
+                    }
+                    // If we already got both muxed and rich DASH streams, stop early to save requests.
+                    if info.formats.count >= 6 {
+                        return info
+                    }
                 }
             } catch {
                 lastError = error
             }
         }
 
+        if let bestInfo {
+            return bestInfo
+        }
         throw lastError ?? ExtractorError.noMediaFound
     }
 
@@ -73,7 +116,13 @@ final class YouTubeExtractor: MediaExtractor {
         return nil
     }
 
-    private func fetchInnerTube(videoID: String, sourceURL: URL, profile: ClientProfile) async throws -> MediaInfo? {
+    private func fetchInnerTube(
+        videoID: String,
+        sourceURL: URL,
+        profile: ClientProfile,
+        watchHTML: inout String?,
+        playerJS: inout String?
+    ) async throws -> MediaInfo? {
         guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             return nil
         }
@@ -87,9 +136,14 @@ final class YouTubeExtractor: MediaExtractor {
         if let osName = profile.osName { clientDict["osName"] = osName }
         if let osVersion = profile.osVersion { clientDict["osVersion"] = osVersion }
 
+        var contextDict: [String: Any] = ["client": clientDict]
+        for (k, v) in profile.extraContext {
+            contextDict[k] = v
+        }
+
         let body: [String: Any] = [
             "videoId": videoID,
-            "context": ["client": clientDict],
+            "context": contextDict,
             "contentCheckOk": true,
             "racyCheckOk": true
         ]
@@ -122,18 +176,28 @@ final class YouTubeExtractor: MediaExtractor {
             return nil
         }
 
+        let needsPlayerJS = hasCipherOrNParam(in: streaming)
+        if needsPlayerJS && playerJS == nil {
+            if watchHTML == nil,
+               let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)"),
+               let (htmlData, _) = try? await ExtractorHTTP.get(url: watchURL, userAgent: ExtractorHTTP.desktopUserAgent) {
+                watchHTML = String(data: htmlData, encoding: .utf8)
+            }
+            playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
+        }
+
         let headers = ["User-Agent": profile.userAgent]
         var formats: [MediaFormat] = []
 
         // Muxed progressive formats
         if let muxed = streaming["formats"] as? [[String: Any]] {
             for item in muxed {
-                guard let urlStr = item["url"] as? String,
-                      let mediaURL = URL(string: urlStr) else { continue }
+                guard let mediaURL = resolveStreamURL(item: item, playerJS: playerJS) else { continue }
                 let mime = (item["mimeType"] as? String) ?? ""
                 let ext = mime.contains("mp4") ? "mp4" : "webm"
+                let codec = parseCodecName(from: mime)
                 let height = item["height"] as? Int
-                let label = height.map { "\($0)p \(ext.uppercased()) (Muxed)" } ?? ext.uppercased()
+                let label = [height.map { "\($0)p" }, codec, ext.uppercased(), "(Muxed)"].compactMap { $0 }.joined(separator: " ")
                 formats.append(MediaFormat(
                     label: label,
                     kind: .video,
@@ -142,56 +206,84 @@ final class YouTubeExtractor: MediaExtractor {
                     width: item["width"] as? Int,
                     height: height,
                     bitrate: item["bitrate"] as? Int,
+                    codec: codec,
                     headers: headers
                 ))
             }
         }
 
-        // Adaptive DASH streams (best audio paired with H.264/MP4 video tracks for AVFoundation passthrough)
+        // Adaptive DASH streams (both H.264/MP4 AND VP9/AV1/WebM + M4A/Opus — FFmpeg 9.1.1 muxes all of them!)
         if let adaptive = streaming["adaptiveFormats"] as? [[String: Any]] {
-            let bestAudioItem = adaptive
-                .filter {
-                    let mime = ($0["mimeType"] as? String) ?? ""
-                    return mime.contains("audio/mp4") && ($0["url"] as? String) != nil
+            let bestM4AAudio = adaptive
+                .filter { (($0["mimeType"] as? String) ?? "").contains("audio/mp4") }
+                .compactMap { item -> (URL, Int)? in
+                    guard let u = resolveStreamURL(item: item, playerJS: playerJS) else { return nil }
+                    return (u, item["bitrate"] as? Int ?? 0)
                 }
-                .sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
-                .first
-            let bestAudioURL = (bestAudioItem?["url"] as? String).flatMap(URL.init(string:))
+                .sorted { $0.1 > $1.1 }
+                .first?.0
 
+            let bestOpusAudio = adaptive
+                .filter { (($0["mimeType"] as? String) ?? "").contains("audio/webm") }
+                .compactMap { item -> (URL, Int)? in
+                    guard let u = resolveStreamURL(item: item, playerJS: playerJS) else { return nil }
+                    return (u, item["bitrate"] as? Int ?? 0)
+                }
+                .sorted { $0.1 > $1.1 }
+                .first?.0
+
+            let bestAnyAudio = bestM4AAudio ?? bestOpusAudio
+
+            var seenVideoKeys = Set<String>()
             for item in adaptive {
-                guard let urlStr = item["url"] as? String,
-                      let mediaURL = URL(string: urlStr) else { continue }
+                guard let mediaURL = resolveStreamURL(item: item, playerJS: playerJS) else { continue }
                 let mime = (item["mimeType"] as? String) ?? ""
-                if mime.contains("video/mp4") {
-                    let height = item["height"] as? Int
-                    let label = height.map { "\($0)p MP4 (DASH)" } ?? "MP4 (DASH)"
+                let codec = parseCodecName(from: mime)
+                let height = item["height"] as? Int
+                let bitrate = item["bitrate"] as? Int
+
+                if mime.contains("video/") {
+                    let ext = mime.contains("mp4") ? "mp4" : "webm"
+                    let dedupeKey = "\(height ?? 0)-\(codec ?? ext)-\(ext)"
+                    guard !seenVideoKeys.contains(dedupeKey) else { continue }
+                    seenVideoKeys.insert(dedupeKey)
+
+                    let pairedAudio = (ext == "mp4") ? (bestM4AAudio ?? bestAnyAudio) : (bestOpusAudio ?? bestAnyAudio)
+                    let fps = item["fps"] as? Int
+                    let resPart = height.map { fps != nil && fps! > 30 ? "\($0)p\(fps!)" : "\($0)p" }
+                    let label = [resPart, codec ?? ext.uppercased(), "(DASH)"].compactMap { $0 }.joined(separator: " ")
+
                     formats.append(MediaFormat(
                         label: label,
                         kind: .video,
-                        fileExtension: "mp4",
+                        fileExtension: ext,
                         url: mediaURL,
-                        audioURL: bestAudioURL,
+                        audioURL: pairedAudio,
                         width: item["width"] as? Int,
                         height: height,
-                        bitrate: item["bitrate"] as? Int,
+                        bitrate: bitrate,
+                        codec: codec,
                         headers: headers
                     ))
-                } else if mime.contains("audio/mp4") {
-                    let kbps = ((item["bitrate"] as? Int) ?? 0) / 1000
-                    let label = kbps > 0 ? "Audio M4A (\(kbps) kbps)" : "Audio M4A"
+                } else if mime.contains("audio/") {
+                    let isMP4 = mime.contains("audio/mp4")
+                    let kbps = (bitrate ?? 0) / 1000
+                    let targetExt = isMP4 ? "m4a" : "mp3"
+                    let codecLabel = isMP4 ? "AAC/M4A" : "Opus→MP3"
+                    let label = kbps > 0 ? "Audio \(codecLabel) (\(kbps) kbps)" : "Audio \(codecLabel)"
                     formats.append(MediaFormat(
                         label: label,
                         kind: .audio,
-                        fileExtension: "m4a",
+                        fileExtension: targetExt,
                         url: mediaURL,
-                        bitrate: item["bitrate"] as? Int,
+                        bitrate: bitrate,
+                        codec: isMP4 ? "AAC" : "OPUS",
                         headers: headers
                     ))
                 }
             }
         }
 
-        // HLS fallback
         if let hlsStr = streaming["hlsManifestUrl"] as? String,
            let hlsURL = URL(string: hlsStr) {
             formats.append(MediaFormat(
@@ -199,6 +291,7 @@ final class YouTubeExtractor: MediaExtractor {
                 kind: .video,
                 fileExtension: "mp4",
                 url: hlsURL,
+                codec: "HLS",
                 isHLS: true,
                 headers: headers
             ))
@@ -212,7 +305,48 @@ final class YouTubeExtractor: MediaExtractor {
             author: author,
             thumbnailURL: thumbURL,
             duration: duration,
-            formats: formats
+            formats: formats.sorted {
+                if $0.kind != $1.kind { return $0.kind == .video }
+                let lh = $0.height ?? 0
+                let rh = $1.height ?? 0
+                if lh != rh { return lh > rh }
+                return ($0.bitrate ?? 0) > ($1.bitrate ?? 0)
+            }
         )
+    }
+
+    private func hasCipherOrNParam(in streaming: [String: Any]) -> Bool {
+        let groups = ["formats", "adaptiveFormats"]
+        for key in groups {
+            guard let arr = streaming[key] as? [[String: Any]] else { continue }
+            for item in arr {
+                if item["signatureCipher"] != nil || item["cipher"] != nil { return true }
+                if let urlStr = item["url"] as? String, urlStr.contains("&n=") || urlStr.contains("?n=") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func resolveStreamURL(item: [String: Any], playerJS: String?) -> URL? {
+        if let rawURLStr = item["url"] as? String, let url = URL(string: rawURLStr) {
+            return YouTubeSignatureSolver.shared.unthrottleNParam(in: url, playerJS: playerJS)
+        }
+        if let cipher = (item["signatureCipher"] as? String) ?? (item["cipher"] as? String) {
+            return YouTubeSignatureSolver.shared.resolveCipheredURL(cipherQuery: cipher, playerJS: playerJS)
+        }
+        return nil
+    }
+
+    private func parseCodecName(from mime: String) -> String? {
+        let upper = mime.uppercased()
+        if upper.contains("AV01") { return "AV1" }
+        if upper.contains("VP09") || upper.contains("VP9") { return "VP9" }
+        if upper.contains("AVC1") { return "H.264" }
+        if upper.contains("HEV1") || upper.contains("HVC1") { return "HEVC" }
+        if upper.contains("OPUS") { return "OPUS" }
+        if upper.contains("MP4A") { return "AAC" }
+        return nil
     }
 }

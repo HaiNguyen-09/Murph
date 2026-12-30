@@ -172,7 +172,12 @@ final class MediaProcessor {
 
     func saveImageToPhotos(at fileURL: URL) async throws {
         try await ensurePhotosAuthorization()
-        let normalizedURL = try normalizeImageForPhotos(at: fileURL)
+        let normalizedURL: URL
+        if let imageIOConverted = try? normalizeImageForPhotos(at: fileURL) {
+            normalizedURL = imageIOConverted
+        } else {
+            normalizedURL = try await FFmpegEngine.shared.convertImageToJPEG(inputURL: fileURL)
+        }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: normalizedURL)
         }

@@ -12,19 +12,27 @@ final class TikTokExtractor: MediaExtractor {
             return info
         }
 
-        // Headless WKWebView fallback when TikTok blocks raw HTTP
-        let js = """
+        // Headless WKWebView smart polling fallback when TikTok blocks raw HTTP
+        let pollJS = """
         (function() {
             var el = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
-            if (el) return el.textContent;
-            return document.documentElement.outerHTML;
+            if (el && el.textContent && el.textContent.length > 100) {
+                return JSON.stringify({ ready: true, json: el.textContent });
+            }
+            var sigi = document.getElementById('SIGI_STATE');
+            if (sigi && sigi.textContent && sigi.textContent.length > 100) {
+                return JSON.stringify({ ready: true, sigi: sigi.textContent });
+            }
+            return JSON.stringify({ ready: false });
         })();
         """
-        if let raw = try? await WebViewExtractor.shared.loadAndEvaluate(url: resolvedURL, javascript: js) as? String {
-            if let info = parseUniversalJSON(jsonString: raw, sourceURL: resolvedURL) {
+        if let raw = try? await WebViewExtractor.shared.loadAndPoll(url: resolvedURL, pollJavascript: pollJS, mobileUserAgent: false, maxWait: 8.0, pollInterval: 0.45),
+           let data = raw.data(using: .utf8),
+           let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let u = payload["json"] as? String, let info = parseUniversalJSON(jsonString: u, sourceURL: resolvedURL) {
                 return info
             }
-            if let info = parseHTML(html: raw, sourceURL: resolvedURL) {
+            if let s = payload["sigi"] as? String, let info = parseSigiJSON(jsonString: s, sourceURL: resolvedURL) {
                 return info
             }
         }

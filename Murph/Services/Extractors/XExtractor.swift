@@ -13,15 +13,18 @@ final class XExtractor: MediaExtractor {
             return info
         }
 
-        // Headless WKWebView fallback for login-gated / NSFW posts
-        let js = """
+        // Headless WKWebView smart polling fallback for login-gated / NSFW posts
+        let pollJS = """
         (function() {
             var videos = Array.from(document.querySelectorAll('video')).map(function(v) { return v.currentSrc || v.src; }).filter(Boolean);
             var images = Array.from(document.querySelectorAll('img[src*="pbs.twimg.com/media"]')).map(function(i) { return i.src; });
-            return JSON.stringify({ title: document.title, videos: videos, images: images });
+            if (videos.length > 0 || images.length > 0) {
+                return JSON.stringify({ ready: true, title: document.title, videos: videos, images: images });
+            }
+            return JSON.stringify({ ready: false });
         })();
         """
-        if let raw = try? await WebViewExtractor.shared.loadAndEvaluate(url: url, javascript: js) as? String,
+        if let raw = try? await WebViewExtractor.shared.loadAndPoll(url: url, pollJavascript: pollJS, mobileUserAgent: true, maxWait: 8.0, pollInterval: 0.45),
            let data = raw.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let title = (dict["title"] as? String) ?? "X Post \(tweetID)"
@@ -29,8 +32,9 @@ final class XExtractor: MediaExtractor {
             let imgs = (dict["images"] as? [String]) ?? []
             var formats: [MediaFormat] = []
             var images: [MediaFormat] = []
+            var seenImgs = Set<String>()
 
-            for v in videos {
+            for v in Set(videos) {
                 guard let vURL = URL(string: v) else { continue }
                 formats.append(MediaFormat(
                     label: v.contains(".m3u8") ? "Video HLS" : "Video MP4",
@@ -40,10 +44,11 @@ final class XExtractor: MediaExtractor {
                     isHLS: v.contains(".m3u8")
                 ))
             }
-            for (i, img) in imgs.enumerated() {
-                if let origURL = upgradeImageToOrig(img) {
+            for img in imgs {
+                if let origURL = upgradeImageToOrig(img), !seenImgs.contains(origURL.absoluteString) {
+                    seenImgs.insert(origURL.absoluteString)
                     images.append(MediaFormat(
-                        label: "Ảnh gốc \(i + 1)",
+                        label: "Ảnh gốc \(images.count + 1)",
                         kind: .image,
                         fileExtension: "jpg",
                         url: origURL

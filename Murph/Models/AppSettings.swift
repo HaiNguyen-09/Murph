@@ -10,8 +10,16 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(maxConcurrentDownloads, forKey: "maxConcurrentDownloads") }
     }
 
+    @Published var ffmpegThreads: Int {
+        didSet { defaults.set(ffmpegThreads, forKey: "ffmpegThreads") }
+    }
+
     @Published var preferH264Compatible: Bool {
         didSet { defaults.set(preferH264Compatible, forKey: "preferH264Compatible") }
+    }
+
+    @Published var transcodeToPhotosMP4: Bool {
+        didSet { defaults.set(transcodeToPhotosMP4, forKey: "transcodeToPhotosMP4") }
     }
 
     @Published var lowPowerModeSE: Bool {
@@ -33,10 +41,19 @@ final class AppSettings: ObservableObject {
         self.defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
         let savedConcurrent = defaults.integer(forKey: "maxConcurrentDownloads")
         self.maxConcurrentDownloads = savedConcurrent == 0 ? 1 : max(1, min(savedConcurrent, 3))
+
+        let savedThreads = defaults.integer(forKey: "ffmpegThreads")
+        self.ffmpegThreads = savedThreads == 0 ? 1 : max(1, min(savedThreads, 2))
+
         if defaults.object(forKey: "preferH264Compatible") == nil {
             self.preferH264Compatible = true
         } else {
             self.preferH264Compatible = defaults.bool(forKey: "preferH264Compatible")
+        }
+        if defaults.object(forKey: "transcodeToPhotosMP4") == nil {
+            self.transcodeToPhotosMP4 = true
+        } else {
+            self.transcodeToPhotosMP4 = defaults.bool(forKey: "transcodeToPhotosMP4")
         }
         if defaults.object(forKey: "lowPowerModeSE") == nil {
             self.lowPowerModeSE = true

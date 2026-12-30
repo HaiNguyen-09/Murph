@@ -16,6 +16,7 @@ struct MediaFormat: Identifiable, Hashable, Codable {
     let width: Int?
     let height: Int?
     let bitrate: Int?
+    let codec: String?
     let isHLS: Bool
     let headers: [String: String]
 
@@ -29,6 +30,7 @@ struct MediaFormat: Identifiable, Hashable, Codable {
         width: Int? = nil,
         height: Int? = nil,
         bitrate: Int? = nil,
+        codec: String? = nil,
         isHLS: Bool = false,
         headers: [String: String] = [:]
     ) {
@@ -41,6 +43,7 @@ struct MediaFormat: Identifiable, Hashable, Codable {
         self.width = width
         self.height = height
         self.bitrate = bitrate
+        self.codec = codec
         self.isHLS = isHLS
         self.headers = headers
     }
@@ -54,6 +57,15 @@ struct MediaFormat: Identifiable, Hashable, Codable {
 
     var needsMuxing: Bool {
         audioURL != nil
+    }
+
+    var isNativeAppleCodec: Bool {
+        let ext = fileExtension.lowercased()
+        let c = (codec ?? "").uppercased()
+        if c.contains("VP9") || c.contains("VP8") || c.contains("AV1") || c.contains("OPUS") || ext == "webm" || ext == "mkv" {
+            return false
+        }
+        return true
     }
 }
 
@@ -102,8 +114,8 @@ struct MediaInfo: Identifiable, Hashable, Codable {
                 let lh = lhs.height ?? 0
                 let rh = rhs.height ?? 0
                 if preferH264 {
-                    let lCompat = lhs.fileExtension.lowercased() == "mp4" && !lhs.isHLS
-                    let rCompat = rhs.fileExtension.lowercased() == "mp4" && !rhs.isHLS
+                    let lCompat = lhs.isNativeAppleCodec && !lhs.isHLS
+                    let rCompat = rhs.isNativeAppleCodec && !rhs.isHLS
                     if lCompat != rCompat { return lCompat }
                     let lSingle = !lhs.needsMuxing
                     let rSingle = !rhs.needsMuxing

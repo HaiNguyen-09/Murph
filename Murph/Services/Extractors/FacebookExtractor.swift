@@ -12,18 +12,21 @@ final class FacebookExtractor: MediaExtractor {
             return info
         }
 
-        // Headless WKWebView fallback with shared cookies
-        let js = """
+        // Headless WKWebView smart polling fallback with optional saved cookies
+        let pollJS = """
         (function() {
             var videos = Array.from(document.querySelectorAll('video')).map(function(v) { return v.currentSrc || v.src; }).filter(Boolean);
             var ogVideo = (document.querySelector('meta[property="og:video"]') || {}).content || '';
             if (ogVideo) videos.push(ogVideo);
             var ogImage = (document.querySelector('meta[property="og:image"]') || {}).content || '';
-            return JSON.stringify({ title: document.title, videos: videos, image: ogImage });
+            if (videos.length > 0) {
+                return JSON.stringify({ ready: true, title: document.title, videos: videos, image: ogImage });
+            }
+            return JSON.stringify({ ready: false });
         })();
         """
 
-        if let raw = try? await WebViewExtractor.shared.loadAndEvaluate(url: resolvedURL, javascript: js, mobileUserAgent: true, waitAfterLoad: 2.0) as? String,
+        if let raw = try? await WebViewExtractor.shared.loadAndPoll(url: resolvedURL, pollJavascript: pollJS, mobileUserAgent: true, maxWait: 8.5, pollInterval: 0.45),
            let data = raw.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let videos = (dict["videos"] as? [String]) ?? []

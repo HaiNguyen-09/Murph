@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -21,6 +21,17 @@ jobs:
           unzip -q /tmp/xcodegen.zip -d .tools
           chmod +x .tools/xcodegen/bin/xcodegen
           rm -f /tmp/xcodegen.zip
+
+      - name: Download FFmpeg 9.1.1 iOS frameworks (converter-gpl + VideoToolbox)
+        run: |
+          mkdir -p Vendor/FFmpeg
+          curl -fsSL "https://github.com/sk3llo/ffmpeg_kit_flutter/releases/download/9.1.1-converter-gpl/ffmpeg-kit-ios-converter-gpl-9.1.1.zip" -o /tmp/ffmpeg-ios.zip
+          unzip -q /tmp/ffmpeg-ios.zip -d /tmp/ffmpeg-extract
+          for fw in ffmpegkit libavcodec libavdevice libavfilter libavformat libavutil libswresample libswscale; do
+            cp -R "/tmp/ffmpeg-extract/${fw}.framework" "Vendor/FFmpeg/"
+          done
+          rm -rf /tmp/ffmpeg-ios.zip /tmp/ffmpeg-extract
+          ls -la Vendor/FFmpeg
 
       - name: Build Murph with xcodebuild on ARM64 Linux (iDroid)
         id: idroid

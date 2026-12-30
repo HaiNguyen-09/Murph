@@ -139,22 +139,27 @@ final class DownloadManager: ObservableObject {
                 }
             }
 
+            // Sequential low-RAM gallery download (gallery-dl engine)
             if !galleryImages.isEmpty {
-                let total = galleryImages.count
-                for (index, img) in galleryImages.enumerated() {
-                    let progress = Double(index) / Double(max(total, 1))
-                    updateStatus(id: id, .downloading(progress: progress))
-                    let localFile = try await downloadFile(from: img.url, headers: img.headers, suggestedExt: img.fileExtension) { frac in
-                        let combined = (Double(index) + frac) / Double(max(total, 1))
+                let result = await GalleryEngine.shared.downloadGallery(
+                    images: galleryImages,
+                    downloadFile: { url, headers, ext, progress in
+                        try await self.downloadFile(from: url, headers: headers, suggestedExt: ext, onProgress: progress)
+                    },
+                    onProgress: { progress, label in
                         Task { @MainActor in
-                            self.updateStatus(id: id, .downloading(progress: combined))
+                            self.updateStatus(id: id, .processing(stage: "\(label) (\(Int((progress * 100).rounded()))%)"))
                         }
                     }
-                    tempFiles.append(localFile)
-                    updateStatus(id: id, .processing(stage: "Đang lưu ảnh \(index + 1)/\(total)..."))
-                    try await MediaProcessor.shared.saveImageToPhotos(at: localFile)
+                )
+                if result.savedCount == 0 {
+                    throw ExtractorError.noMediaFound
                 }
-                updateStatus(id: id, .completed(summary: "Đã lưu \(total) ảnh vào Ảnh"))
+                if result.failedCount > 0 {
+                    updateStatus(id: id, .completed(summary: "Đã lưu \(result.savedCount) ảnh (bỏ qua \(result.failedCount) ảnh lỗi)"))
+                } else {
+                    updateStatus(id: id, .completed(summary: "Đã lưu \(result.savedCount) ảnh vào Ảnh"))
+                }
                 return
             }
 
@@ -162,7 +167,7 @@ final class DownloadManager: ObservableObject {
                 throw ExtractorError.noMediaFound
             }
 
-            let outputURL: URL
+            var outputURL: URL
             if format.isHLS {
                 updateStatus(id: id, .processing(stage: "Đang tải luồng HLS..."))
                 outputURL = try await MediaProcessor.shared.exportHLS(
@@ -175,20 +180,39 @@ final class DownloadManager: ObservableObject {
                 updateStatus(id: id, .downloading(progress: 0.0))
                 let videoFile = try await downloadFile(from: format.url, headers: format.headers, suggestedExt: format.fileExtension) { frac in
                     Task { @MainActor in
-                        self.updateStatus(id: id, .downloading(progress: frac * 0.72))
+                        self.updateStatus(id: id, .downloading(progress: frac * 0.70))
                     }
                 }
                 tempFiles.append(videoFile)
 
-                let audioFile = try await downloadFile(from: audioURL, headers: format.headers, suggestedExt: "m4a") { frac in
+                let audioExt = format.fileExtension.lowercased() == "webm" ? "webm" : "m4a"
+                let audioFile = try await downloadFile(from: audioURL, headers: format.headers, suggestedExt: audioExt) { frac in
                     Task { @MainActor in
-                        self.updateStatus(id: id, .downloading(progress: 0.72 + frac * 0.25))
+                        self.updateStatus(id: id, .downloading(progress: 0.70 + frac * 0.25))
                     }
                 }
                 tempFiles.append(audioFile)
 
-                updateStatus(id: id, .processing(stage: "Đang ghép video & âm thanh..."))
-                outputURL = try await MediaProcessor.shared.muxVideoAndAudio(videoURL: videoFile, audioURL: audioFile)
+                if format.isNativeAppleCodec && audioExt == "m4a" {
+                    updateStatus(id: id, .processing(stage: "Đang ghép video & âm thanh (AVFoundation)..."))
+                    if let avMuxed = try? await MediaProcessor.shared.muxVideoAndAudio(videoURL: videoFile, audioURL: audioFile) {
+                        outputURL = avMuxed
+                    } else {
+                        updateStatus(id: id, .processing(stage: "Đang ghép bằng FFmpeg (-threads \(settings.ffmpegThreads))..."))
+                        outputURL = try await FFmpegEngine.shared.muxVideoAndAudio(
+                            videoURL: videoFile,
+                            audioURL: audioFile,
+                            forceCompatibleMP4: settings.transcodeToPhotosMP4
+                        )
+                    }
+                } else {
+                    updateStatus(id: id, .processing(stage: "Đang ghép/chuyển bằng FFmpeg (-threads \(settings.ffmpegThreads))..."))
+                    outputURL = try await FFmpegEngine.shared.muxVideoAndAudio(
+                        videoURL: videoFile,
+                        audioURL: audioFile,
+                        forceCompatibleMP4: settings.transcodeToPhotosMP4
+                    )
+                }
                 tempFiles.append(outputURL)
             } else {
                 outputURL = try await downloadFile(from: format.url, headers: format.headers, suggestedExt: format.fileExtension) { frac in
@@ -201,18 +225,48 @@ final class DownloadManager: ObservableObject {
 
             switch format.kind {
             case .video:
+                if !format.isNativeAppleCodec && settings.transcodeToPhotosMP4 {
+                    updateStatus(id: id, .processing(stage: "Đang chuyển sang MP4 (VideoToolbox)..."))
+                    let converted = try await FFmpegEngine.shared.transcodeVideoToMP4(inputURL: outputURL)
+                    tempFiles.append(converted)
+                    outputURL = converted
+                }
                 updateStatus(id: id, .processing(stage: "Đang lưu vào Ảnh..."))
                 try await MediaProcessor.shared.saveVideoToPhotos(at: outputURL)
                 updateStatus(id: id, .completed(summary: "Đã lưu video vào Ảnh"))
+
             case .image:
                 updateStatus(id: id, .processing(stage: "Đang lưu vào Ảnh..."))
                 try await MediaProcessor.shared.saveImageToPhotos(at: outputURL)
                 updateStatus(id: id, .completed(summary: "Đã lưu ảnh vào Ảnh"))
+
             case .audio:
+                var coverTempURL: URL?
+                if let thumbURL = info.thumbnailURL {
+                    coverTempURL = try? await downloadFile(from: thumbURL, headers: format.headers, suggestedExt: "jpg") { _ in }
+                    if let coverTempURL {
+                        tempFiles.append(coverTempURL)
+                    }
+                }
+                updateStatus(id: id, .processing(stage: "Đang đóng gói audio & ảnh bìa (FFmpeg)..."))
+                let finalExt = format.fileExtension.lowercased() == "mp3" ? "mp3" : "m4a"
+                let finalizedURL: URL
+                if let ffAudio = try? await FFmpegEngine.shared.finalizeAudio(
+                    inputURL: outputURL,
+                    coverImageURL: coverTempURL,
+                    title: info.title,
+                    artist: info.author,
+                    targetExtension: finalExt
+                ) {
+                    tempFiles.append(ffAudio)
+                    finalizedURL = ffAudio
+                } else {
+                    finalizedURL = outputURL
+                }
+
                 updateStatus(id: id, .processing(stage: "Đang lưu vào Tệp..."))
-                let finalExt = format.isHLS ? "m4a" : format.fileExtension
                 let savedURL = try MediaProcessor.shared.saveAudioToFiles(
-                    at: outputURL,
+                    at: finalizedURL,
                     title: info.title,
                     fileExtension: finalExt
                 )

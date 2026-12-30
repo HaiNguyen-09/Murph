@@ -13,13 +13,7 @@ struct ContentView: View {
     @FocusState private var isInputFocused: Bool
 
     private var parsedURL: URL? {
-        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return nil
-        }
-        return url
+        GalleryEngine.extractFirstURL(from: inputText)
     }
 
     private var detectedPlatform: Platform? {
@@ -62,7 +56,7 @@ struct ContentView: View {
                 Text("Murph")
                     .font(.largeTitle.bold())
                     .foregroundStyle(.primary)
-                Text("7 nền tảng • No JIT • AVFoundation")
+                Text("7 nền tảng • FFmpeg 9.1 • No JIT")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

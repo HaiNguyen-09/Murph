@@ -48,12 +48,18 @@ struct SettingsView: View {
                     Text("Video/ảnh công khai không cần đăng nhập. Chỉ dùng mục này cho bài ẩn, giới hạn độ tuổi, hoặc khi nền tảng ép đăng nhập (ví dụ RedNote, Instagram, Facebook).")
                 }
 
-                Section("Tối ưu hiệu năng (iPhone SE 2020)") {
+                Section {
                     Toggle("Chế độ nhẹ (1 tác vụ, QoS thấp)", isOn: $settings.lowPowerModeSE)
+                    Stepper("Giới hạn luồng FFmpeg: \(settings.ffmpegThreads)", value: $settings.ffmpegThreads, in: 1...2)
                     Toggle("Ưu tiên H.264/MP4 (khỏi re-encode)", isOn: $settings.preferH264Compatible)
+                    Toggle("Chuyển WebM/VP9/AV1 → MP4 (VideoToolbox)", isOn: $settings.transcodeToPhotosMP4)
                     if !settings.lowPowerModeSE {
                         Stepper("Tải đồng thời: \(settings.maxConcurrentDownloads)", value: $settings.maxConcurrentDownloads, in: 1...3)
                     }
+                } header: {
+                    Text("Tối ưu hiệu năng (iPhone SE 2020)")
+                } footer: {
+                    Text("Khuyên giữ 1 luồng FFmpeg và bật chế độ nhẹ để máy mát và không bị iOS đóng app do giới hạn 3GB RAM.")
                 }
 
                 Section("Cập nhật script extractor (No JIT)") {
