@@ -1,0 +1,57 @@
+name: Albino
+options:
+  bundleIdPrefix: com.hainguyen
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    TARGETED_DEVICE_FAMILY: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    ENABLE_BITCODE: "NO"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  Albino:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Albino
+        excludes:
+          - "**/*.plist"
+          - "**/*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hainguyen.albino
+        INFOPLIST_FILE: Albino/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Albino/Albino.entitlements
+        ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_EMIT_LOC_STRINGS: "YES"
+    dependencies:
+      - target: AlbinoShareExtension
+        embed: true
+        codeSign: false
+
+  AlbinoShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: AlbinoShareExtension
+        excludes:
+          - "**/*.plist"
+          - "**/*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hainguyen.albino.share
+        INFOPLIST_FILE: AlbinoShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: AlbinoShareExtension/AlbinoShareExtension.entitlements
+        SKIP_INSTALL: "YES"

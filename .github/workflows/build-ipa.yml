@@ -1,0 +1,70 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          echo "Installed Xcode versions:"
+          ls -d /Applications/Xcode*.app || true
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Selecting: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Albino (unsigned iphoneos Release)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Albino.xcodeproj \
+            -scheme Albino \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package Albino.ipa
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Albino.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Albino.app not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/Albino.app
+          cd build
+          zip -r -9 Albino.ipa Payload
+          ls -lh Albino.ipa
+
+      - name: Upload Albino.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Albino-unsigned-ipa
+          path: build/Albino.ipa
+          retention-days: 14
