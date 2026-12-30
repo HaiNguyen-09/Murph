@@ -86,11 +86,13 @@ final class FFmpegEngine {
                 }
 
                 if ReturnCode.isSuccess(rc) {
+                    AppLogger.ok("FFmpeg", "Hoàn tất lệnh (-threads \(self.threadCount))")
                     continuation.resume()
                 } else {
                     let logs = (session?.getAllLogsAsString() ?? "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     let tail = String(logs.suffix(220))
+                    AppLogger.error("FFmpeg", tail.isEmpty ? "Mã lỗi \(rc?.getValue() ?? -1)" : tail)
                     continuation.resume(throwing: FFmpegEngineError.failed(tail.isEmpty ? "Mã lỗi \(rc?.getValue() ?? -1)" : tail))
                 }
             }

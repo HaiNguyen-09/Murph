@@ -1,7 +1,8 @@
 import Foundation
 
-/// Full YouTube extractor combining InnerTube profiles (IOS, ANDROID_VR, TV_EMBED, MWEB, WEB)
-/// with no-JIT JavaScriptCore `signatureCipher` + `n`-param deciphering (`YouTubeSignatureSolver`).
+/// Full YouTube extractor combining InnerTube profiles (ANDROID_VR, TV_EMBED, IOS, MWEB, WEB),
+/// no-JIT JavaScriptCore `signatureCipher` + `n`-param deciphering, and live HTTP 403 probing
+/// so Murph automatically picks a client whose `googlevideo.com` URLs actually return 200/206.
 final class YouTubeExtractor: MediaExtractor {
     let platform: Platform = .youtube
 
@@ -11,24 +12,19 @@ final class YouTubeExtractor: MediaExtractor {
         let userAgent: String
         let osName: String?
         let osVersion: String?
+        let attachCookies: Bool
         let extraContext: [String: Any]
     }
 
+    // Order optimized to avoid HTTP 403 / PO-token enforcement on non-cookie public downloads.
     private let profiles: [ClientProfile] = [
-        ClientProfile(
-            name: "IOS",
-            version: "20.10.4",
-            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
-            osName: "iPhone",
-            osVersion: "18.3.2.22D82",
-            extraContext: [:]
-        ),
         ClientProfile(
             name: "ANDROID_VR",
             version: "1.62.27",
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             osName: "Android",
             osVersion: "12L",
+            attachCookies: false,
             extraContext: [:]
         ),
         ClientProfile(
@@ -37,7 +33,17 @@ final class YouTubeExtractor: MediaExtractor {
             userAgent: ExtractorHTTP.desktopUserAgent,
             osName: nil,
             osVersion: nil,
+            attachCookies: false,
             extraContext: ["thirdParty": ["embedUrl": "https://www.youtube.com/"]]
+        ),
+        ClientProfile(
+            name: "IOS",
+            version: "20.10.4",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+            osName: "iPhone",
+            osVersion: "18.3.2.22D82",
+            attachCookies: false,
+            extraContext: [:]
         ),
         ClientProfile(
             name: "MWEB",
@@ -45,6 +51,7 @@ final class YouTubeExtractor: MediaExtractor {
             userAgent: ExtractorHTTP.defaultUserAgent,
             osName: nil,
             osVersion: nil,
+            attachCookies: true,
             extraContext: [:]
         ),
         ClientProfile(
@@ -53,48 +60,82 @@ final class YouTubeExtractor: MediaExtractor {
             userAgent: ExtractorHTTP.desktopUserAgent,
             osName: nil,
             osVersion: nil,
+            attachCookies: true,
             extraContext: [:]
         )
     ]
 
     func extract(url: URL) async throws -> MediaInfo {
         guard let videoID = extractVideoID(from: url) else {
+            AppLogger.error("YouTube", "Không tìm thấy video ID trong URL: \(url.absoluteString)")
             throw ExtractorError.invalidURL
         }
 
-        // Fetch watch page HTML once lazily only if a ciphered stream appears.
+        AppLogger.info("YouTube", "Bắt đầu trích xuất video ID \(videoID)")
         var cachedWatchHTML: String?
         var cachedPlayerJS: String?
 
-        var bestInfo: MediaInfo?
+        var fallbackInfo: MediaInfo?
         var lastError: Error?
 
         for profile in profiles {
             do {
-                if let info = try await fetchInnerTube(
+                guard let info = try await fetchInnerTube(
                     videoID: videoID,
                     sourceURL: url,
                     profile: profile,
                     watchHTML: &cachedWatchHTML,
                     playerJS: &cachedPlayerJS
-                ) {
-                    if bestInfo == nil || info.formats.count > (bestInfo?.formats.count ?? 0) {
-                        bestInfo = info
-                    }
-                    // If we already got both muxed and rich DASH streams, stop early to save requests.
-                    if info.formats.count >= 6 {
+                ) else {
+                    continue
+                }
+
+                if fallbackInfo == nil {
+                    fallbackInfo = info
+                }
+
+                // Probe one non-HLS format URL with a 2-byte Range GET to catch HTTP 403 immediately!
+                if let sample = info.formats.first(where: { !$0.isHLS }) {
+                    let probeStatus = await probeStream(sample)
+                    AppLogger.info("YouTube", "Profile \(profile.name) probe HTTP \(probeStatus) (\(info.formats.count) formats)")
+                    if (200..<300).contains(probeStatus) {
+                        AppLogger.ok("YouTube", "Chọn profile \(profile.name) — '\(info.title)'")
                         return info
+                    } else {
+                        AppLogger.warn("YouTube", "Profile \(profile.name) bị HTTP \(probeStatus), thử profile kế tiếp...")
                     }
+                } else {
+                    AppLogger.ok("YouTube", "Chọn profile \(profile.name) (HLS)")
+                    return info
                 }
             } catch {
+                AppLogger.warn("YouTube", "Profile \(profile.name) lỗi: \(error.localizedDescription)")
                 lastError = error
             }
         }
 
-        if let bestInfo {
-            return bestInfo
+        if let fallbackInfo {
+            AppLogger.warn("YouTube", "Tất cả profile đều fail probe; trả về fallback '\(fallbackInfo.title)' để thử tải.")
+            return fallbackInfo
         }
         throw lastError ?? ExtractorError.noMediaFound
+    }
+
+    private func probeStream(_ format: MediaFormat) async -> Int {
+        var req = URLRequest(url: format.url, timeoutInterval: 10)
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        for (k, v) in format.headers {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode ?? -1
+        } catch {
+            AppLogger.warn("YouTube", "Probe exception: \(error.localizedDescription)")
+            return -1
+        }
     }
 
     private func extractVideoID(from url: URL) -> String? {
@@ -148,12 +189,19 @@ final class YouTubeExtractor: MediaExtractor {
             "racyCheckOk": true
         ]
 
-        let (data, response) = try await ExtractorHTTP.postJSON(
-            url: endpoint,
-            body: body,
-            userAgent: profile.userAgent
-        )
-        guard (200..<300).contains(response.statusCode),
+        var request = URLRequest(url: endpoint, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+        if profile.attachCookies, let cookie = await CookieStore.shared.cookieHeader(for: endpoint) {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { return nil }
+        AppLogger.info("YouTube", "InnerTube \(profile.name) HTTP \(http.statusCode)")
+        guard (200..<300).contains(http.statusCode),
               let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
@@ -168,10 +216,13 @@ final class YouTubeExtractor: MediaExtractor {
             .flatMap(URL.init(string:))
 
         guard let streaming = json["streamingData"] as? [String: Any] else {
-            if let playability = json["playabilityStatus"] as? [String: Any],
-               let status = playability["status"] as? String,
-               status == "LOGIN_REQUIRED" {
-                throw ExtractorError.loginRequired(.youtube)
+            if let playability = json["playabilityStatus"] as? [String: Any] {
+                let status = (playability["status"] as? String) ?? "UNKNOWN"
+                let reason = (playability["reason"] as? String) ?? ""
+                AppLogger.warn("YouTube", "\(profile.name) playability=\(status) \(reason)")
+                if status == "LOGIN_REQUIRED" {
+                    throw ExtractorError.loginRequired(.youtube)
+                }
             }
             return nil
         }
@@ -184,12 +235,21 @@ final class YouTubeExtractor: MediaExtractor {
                 watchHTML = String(data: htmlData, encoding: .utf8)
             }
             playerJS = await YouTubeSignatureSolver.shared.fetchPlayerJS(watchHTML: watchHTML)
+            AppLogger.info("YouTube", "playerJS loaded: \(playerJS != nil ? "\(playerJS!.count) chars" : "nil")")
         }
 
-        let headers = ["User-Agent": profile.userAgent]
+        var headers: [String: String] = [
+            "User-Agent": profile.userAgent,
+            "Accept": "*/*",
+            "Accept-Language": "en-US,en;q=0.9"
+        ]
+        if profile.name == "WEB" || profile.name == "MWEB" || profile.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
+            headers["Origin"] = "https://www.youtube.com"
+            headers["Referer"] = "https://www.youtube.com/"
+        }
+
         var formats: [MediaFormat] = []
 
-        // Muxed progressive formats
         if let muxed = streaming["formats"] as? [[String: Any]] {
             for item in muxed {
                 guard let mediaURL = resolveStreamURL(item: item, playerJS: playerJS) else { continue }
@@ -212,7 +272,6 @@ final class YouTubeExtractor: MediaExtractor {
             }
         }
 
-        // Adaptive DASH streams (both H.264/MP4 AND VP9/AV1/WebM + M4A/Opus — FFmpeg 9.1.1 muxes all of them!)
         if let adaptive = streaming["adaptiveFormats"] as? [[String: Any]] {
             let bestM4AAudio = adaptive
                 .filter { (($0["mimeType"] as? String) ?? "").contains("audio/mp4") }
@@ -316,8 +375,7 @@ final class YouTubeExtractor: MediaExtractor {
     }
 
     private func hasCipherOrNParam(in streaming: [String: Any]) -> Bool {
-        let groups = ["formats", "adaptiveFormats"]
-        for key in groups {
+        for key in ["formats", "adaptiveFormats"] {
             guard let arr = streaming[key] as? [[String: Any]] else { continue }
             for item in arr {
                 if item["signatureCipher"] != nil || item["cipher"] != nil { return true }

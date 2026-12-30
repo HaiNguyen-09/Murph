@@ -2,11 +2,31 @@ import SwiftUI
 import UIKit
 
 struct ContentView: View {
+    var body: some View {
+        TabView {
+            HomeView()
+                .tabItem {
+                    Label("Home", systemImage: "house.fill")
+                }
+
+            LogView()
+                .tabItem {
+                    Label("Log", systemImage: "doc.text.magnifyingglass")
+                }
+
+            SettingsView()
+                .tabItem {
+                    Label("Setting", systemImage: "gearshape.fill")
+                }
+        }
+    }
+}
+
+private struct HomeView: View {
     @EnvironmentObject private var downloadManager: DownloadManager
     @EnvironmentObject private var settings: AppSettings
 
     @State private var inputText: String = ""
-    @State private var showSettings: Bool = false
     @State private var showAdvancedSheet: Bool = false
     @State private var advancedTargetURL: URL?
     @State private var inlineError: String?
@@ -21,57 +41,27 @@ struct ContentView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color(.systemGroupedBackground)
-                .ignoresSafeArea()
-
+        NavigationStack {
             VStack(spacing: 16) {
-                headerBar
                 inputCard
                 queueSection
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
-        }
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-        }
-        .sheet(isPresented: $showAdvancedSheet) {
-            if let url = advancedTargetURL {
-                AdvancedOptionsSheet(sourceURL: url) { info, format, allImages in
-                    downloadManager.enqueueCustomDownload(
-                        mediaInfo: info,
-                        selectedFormat: format,
-                        downloadAllImages: allImages
-                    )
-                    inputText = ""
+            .padding(.top, 8)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("Murph")
+            .sheet(isPresented: $showAdvancedSheet) {
+                if let url = advancedTargetURL {
+                    AdvancedOptionsSheet(sourceURL: url) { info, format, allImages in
+                        downloadManager.enqueueCustomDownload(
+                            mediaInfo: info,
+                            selectedFormat: format,
+                            downloadAllImages: allImages
+                        )
+                        inputText = ""
+                    }
                 }
             }
-        }
-    }
-
-    private var headerBar: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Murph")
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(.primary)
-                Text("7 nền tảng • FFmpeg 9.1 • No JIT")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.title3)
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.glass)
-            .accessibilityLabel("Cài đặt")
         }
     }
 
@@ -201,7 +191,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .padding(.bottom, 16)
+                .padding(.bottom, 12)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
@@ -209,7 +199,7 @@ struct ContentView: View {
                             DownloadRowView(task: task)
                         }
                     }
-                    .padding(.bottom, 20)
+                    .padding(.bottom, 16)
                 }
             }
         }

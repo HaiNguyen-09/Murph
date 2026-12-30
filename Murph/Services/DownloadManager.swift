@@ -114,6 +114,8 @@ final class DownloadManager: ObservableObject {
             let chosenFormat: MediaFormat?
             var galleryImages: [MediaFormat] = []
 
+            AppLogger.info("Queue", "Xử lý URL: \(taskItem.sourceURL.absoluteString)")
+
             if let preset = taskItem.selectedFormat {
                 info = MediaInfo(
                     sourceURL: taskItem.sourceURL,
@@ -131,6 +133,7 @@ final class DownloadManager: ObservableObject {
             } else {
                 info = try await ExtractorRouter.shared.extract(url: taskItem.sourceURL)
                 updateMetadata(id: id, info: info)
+                AppLogger.ok("Queue", "Trích xuất xong: '\(info.title)' (\(info.formats.count) stream, \(info.images.count) ảnh)")
                 if info.isGalleryOnly {
                     galleryImages = info.images
                     chosenFormat = nil
@@ -274,6 +277,7 @@ final class DownloadManager: ObservableObject {
                 updateStatus(id: id, .completed(summary: "Đã lưu audio vào Tệp/Murph Audio"))
             }
         } catch {
+            AppLogger.error("Queue", "Thất bại '\(taskItem.title)': \(error.localizedDescription)")
             updateStatus(id: id, .failed(message: error.localizedDescription))
         }
     }
@@ -284,28 +288,46 @@ final class DownloadManager: ObservableObject {
         suggestedExt: String,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
-        var request = URLRequest(url: url, timeoutInterval: 60)
-        request.setValue(ExtractorHTTP.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-        if let cookie = await CookieStore.shared.cookieHeader(for: url) {
-            request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        }
-        for (key, value) in headers {
-            request.setValue(value, forHTTPHeaderField: key)
+        let host = url.host?.lowercased() ?? ""
+        let isGoogleVideo = host.contains("googlevideo.com")
+
+        // Attempt 1: normal GET; Attempt 2 (if HTTP 403): retry with Range header & minimal headers.
+        for attempt in 1...2 {
+            var request = URLRequest(url: url, timeoutInterval: 60)
+            request.setValue(ExtractorHTTP.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+            // Never leak web cookies onto googlevideo.com CDN URLs (instant HTTP 403 for IOS/ANDROID_VR clients).
+            if !isGoogleVideo, let cookie = await CookieStore.shared.cookieHeader(for: url) {
+                request.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+            for (key, value) in headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            if attempt == 2 {
+                request.setValue("bytes=0-", forHTTPHeaderField: "Range")
+            }
+
+            let delegate = ProgressDownloadDelegate(onProgress: onProgress)
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+
+            let (tempLocation, response) = try await session.download(for: request)
+            if let http = response as? HTTPURLResponse {
+                if !(200..<300).contains(http.statusCode) {
+                    AppLogger.warn("HTTP", "Lần \(attempt) tải \(host) trả HTTP \(http.statusCode)")
+                    if http.statusCode == 403 && attempt == 1 {
+                        continue
+                    }
+                    throw ExtractorError.network("Lỗi tải xuống HTTP \(http.statusCode).")
+                }
+            }
+
+            let ext = suggestedExt.isEmpty ? (url.pathExtension.isEmpty ? "bin" : url.pathExtension) : suggestedExt
+            let destination = MediaProcessor.tempDirectory.appendingPathComponent("dl_\(UUID().uuidString).\(ext)")
+            try FileManager.default.moveItem(at: tempLocation, to: destination)
+            return destination
         }
 
-        let delegate = ProgressDownloadDelegate(onProgress: onProgress)
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
-        let (tempLocation, response) = try await session.download(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw ExtractorError.network("Lỗi tải xuống HTTP \(http.statusCode).")
-        }
-
-        let ext = suggestedExt.isEmpty ? (url.pathExtension.isEmpty ? "bin" : url.pathExtension) : suggestedExt
-        let destination = MediaProcessor.tempDirectory.appendingPathComponent("dl_\(UUID().uuidString).\(ext)")
-        try FileManager.default.moveItem(at: tempLocation, to: destination)
-        return destination
+        throw ExtractorError.network("Lỗi tải xuống HTTP 403.")
     }
 }
 

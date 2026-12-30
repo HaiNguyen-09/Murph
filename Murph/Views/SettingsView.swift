@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
 
     @State private var loginPlatform: Platform?
@@ -107,13 +106,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Cài đặt")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Xong") { dismiss() }
-                }
-            }
+            .navigationTitle("Setting")
             .sheet(item: $loginPlatform, onDismiss: {
                 Task {
                     await CookieStore.shared.syncFromWebView()

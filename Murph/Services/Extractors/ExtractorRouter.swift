@@ -29,13 +29,18 @@ final class ExtractorRouter {
 
         guard let resolvedPlatform = platform,
               let extractor = extractors[resolvedPlatform] else {
+            AppLogger.error("Router", "Không hỗ trợ URL: \(targetURL.absoluteString)")
             throw ExtractorError.unsupportedPlatform
         }
 
-        // Optional hot-updatable JS override (runs via no-JIT JavaScriptCore).
-        if let (data, _) = try? await ExtractorHTTP.get(url: targetURL),
+        AppLogger.info("Router", "Nhận diện \(resolvedPlatform.displayName): \(targetURL.host ?? "")")
+
+        // Optional hot-updatable JS override (runs via no-JIT JavaScriptCore only if installed).
+        if JSExtractorRuntime.shared.hasCustomScript,
+           let (data, _) = try? await ExtractorHTTP.get(url: targetURL),
            let html = String(data: data, encoding: .utf8),
            let overridden = JSExtractorRuntime.shared.runCustomExtractor(for: targetURL, html: html) {
+            AppLogger.ok("Router", "Dùng custom JS script cho \(resolvedPlatform.displayName)")
             return overridden
         }
 

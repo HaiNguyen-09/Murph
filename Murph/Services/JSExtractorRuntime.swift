@@ -8,6 +8,10 @@ final class JSExtractorRuntime {
     private let context: JSContext
     private let cacheFileURL: URL
 
+    var hasCustomScript: Bool {
+        FileManager.default.fileExists(atPath: cacheFileURL.path)
+    }
+
     private init() {
         self.context = JSContext(virtualMachine: JSVirtualMachine())!
         let docs = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
