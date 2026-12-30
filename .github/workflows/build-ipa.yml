@@ -30,6 +30,9 @@ jobs:
           enable-network: "false"
           command: |
             set -e
+            export USER=root
+            export LOGNAME=root
+            export HOME=/var/root
             mkdir -p /work/workspace/build
             /work/workspace/.tools/xcodegen/bin/xcodegen generate --spec /work/workspace/project.yml --project /work/workspace
 

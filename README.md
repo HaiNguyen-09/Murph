@@ -14,7 +14,7 @@
 - **Âm thanh (M4A/MP3):** Lưu vào **Tệp → Trên iPhone của tôi → Murph → Murph Audio**.
 
 ## Build `.ipa` bằng GitHub Actions
-1. Vào tab **Actions** trên GitHub repo `HaiNguyen-09/Albino`.
+1. Vào tab **Actions** trên GitHub repo `HaiNguyen-09/Murph`.
 2. Chọn lần chạy **Build Unsigned IPA** mới nhất (hoặc bấm **Run workflow**).
 3. Tải artifact **`Murph-unsigned-ipa`** → giải nén lấy `Murph.ipa`.
 4. Cài lên iPhone bằng **Sideloadly / AltStore / SideStore**.
