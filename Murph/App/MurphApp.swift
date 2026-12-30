@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct AlbinoApp: App {
+struct MurphApp: App {
     @StateObject private var downloadManager = DownloadManager.shared
     @StateObject private var settings = AppSettings.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -27,7 +27,7 @@ struct AlbinoApp: App {
     }
 
     private func handleIncomingURL(_ url: URL) {
-        if url.scheme?.lowercased() == "albino",
+        if url.scheme?.lowercased() == "Murph",
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let raw = components.queryItems?.first(where: { $0.name == "url" })?.value,
            let target = URL(string: raw) {

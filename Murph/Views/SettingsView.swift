@@ -92,7 +92,7 @@ struct SettingsView: View {
                         MediaProcessor.clearTempDirectory()
                         refreshCacheSize()
                     }
-                    Text("Video & ảnh tự lưu vào thư viện Ảnh. Nhạc/audio lưu vào Tệp → Trên iPhone của tôi → Albino → Albino Audio.")
+                    Text("Video & ảnh tự lưu vào thư viện Ảnh. Nhạc/audio lưu vào Tệp → Trên iPhone của tôi → Murph → Murph Audio.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

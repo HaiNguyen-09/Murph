@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>vi</string>
     <key>CFBundleDisplayName</key>
-    <string>Albino</string>
+    <string>Murph</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -26,10 +26,10 @@
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>CFBundleURLName</key>
-            <string>com.hainguyen.albino</string>
+            <string>com.hainguyen.murph</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>albino</string>
+                <string>Murph</string>
             </array>
         </dict>
     </array>
@@ -45,9 +45,9 @@
         <true/>
     </dict>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>Albino cần quyền lưu video và ảnh đã tải vào thư viện Ảnh của bạn.</string>
+    <string>Murph cần quyền lưu video và ảnh đã tải vào thư viện Ảnh của bạn.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
-    <string>Albino cần quyền lưu video và ảnh đã tải vào thư viện Ảnh của bạn.</string>
+    <string>Murph cần quyền lưu video và ảnh đã tải vào thư viện Ảnh của bạn.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

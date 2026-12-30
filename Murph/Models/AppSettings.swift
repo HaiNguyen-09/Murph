@@ -26,7 +26,7 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(extractorScriptURL, forKey: "extractorScriptURL") }
     }
 
-    static let appGroupID = "group.com.hainguyen.albino"
+    static let appGroupID = "group.com.hainguyen.murph"
     static let sharedURLQueueKey = "pendingSharedURLs"
 
     private init() {

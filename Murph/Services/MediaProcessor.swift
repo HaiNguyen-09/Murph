@@ -12,7 +12,7 @@ enum MediaProcessorError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .photoPermissionDenied:
-            "Chưa được cấp quyền lưu vào thư viện Ảnh. Hãy bật trong Cài đặt > Albino."
+            "Chưa được cấp quyền lưu vào thư viện Ảnh. Hãy bật trong Cài đặt > Murph."
         case .exportFailed(let reason):
             "Không thể xử lý media: \(reason)"
         case .imageConversionFailed:
@@ -28,14 +28,14 @@ final class MediaProcessor {
 
     static var tempDirectory: URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AlbinoTemp", isDirectory: true)
+            .appendingPathComponent("MurphTemp", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
     static var audioDocumentsDirectory: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Albino Audio", isDirectory: true)
+            .appendingPathComponent("Murph Audio", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -66,7 +66,7 @@ final class MediaProcessor {
         return total
     }
 
-    static func sanitizedFilename(_ raw: String, fallback: String = "albino_media") -> String {
+    static func sanitizedFilename(_ raw: String, fallback: String = "murph_media") -> String {
         let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
         let cleaned = raw
             .components(separatedBy: invalid)
@@ -183,7 +183,7 @@ final class MediaProcessor {
 
     func saveAudioToFiles(at tempURL: URL, title: String, fileExtension: String) throws -> URL {
         let ext = fileExtension.isEmpty ? "m4a" : fileExtension
-        let baseName = Self.sanitizedFilename(title, fallback: "albino_audio")
+        let baseName = Self.sanitizedFilename(title, fallback: "murph_audio")
         var destURL = Self.audioDocumentsDirectory.appendingPathComponent("\(baseName).\(ext)")
         var counter = 2
         while FileManager.default.fileExists(atPath: destURL.path) {

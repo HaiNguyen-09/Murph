@@ -9,7 +9,7 @@ final class JSExtractorRuntime {
     private let cacheFileURL: URL
 
     private init() {
-        self.context = JSContext() ?? JSContext(virtualMachine: JSVirtualMachine())
+        self.context = JSContext(virtualMachine: JSVirtualMachine())!
         let docs = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         self.cacheFileURL = docs.appendingPathComponent("custom_extractors.js")
@@ -42,7 +42,7 @@ final class JSExtractorRuntime {
     }
 
     func runCustomExtractor(for url: URL, html: String) -> MediaInfo? {
-        guard let fn = context.objectForKeyedSubscript("albinoExtract"),
+        guard let fn = context.objectForKeyedSubscript("murphExtract"),
               fn.isObject else {
             return nil
         }

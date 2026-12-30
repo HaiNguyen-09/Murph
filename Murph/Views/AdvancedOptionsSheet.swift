@@ -107,7 +107,7 @@ struct AdvancedOptionsSheet: View {
 
                         let audios = info.formats.filter { $0.kind == .audio }
                         if !audios.isEmpty {
-                            Section("Âm thanh (lưu vào Tệp / Albino Audio)") {
+                            Section("Âm thanh (lưu vào Tệp / Murph Audio)") {
                                 ForEach(audios) { format in
                                     Button {
                                         onSelect(info, format, false)

@@ -2,7 +2,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 final class ShareViewController: UIViewController {
-    private let appGroupID = "group.com.hainguyen.albino"
+    private let appGroupID = "group.com.hainguyen.murph"
     private let queueKey = "pendingSharedURLs"
 
     override func viewDidLoad() {
@@ -69,7 +69,7 @@ final class ShareViewController: UIViewController {
         }
 
         if let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-           let schemeURL = URL(string: "albino://download?url=\(encoded)") {
+           let schemeURL = URL(string: "murph://download?url=\(encoded)") {
             var responder: UIResponder? = self
             while let current = responder {
                 if let application = current as? UIApplication {

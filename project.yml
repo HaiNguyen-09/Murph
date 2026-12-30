@@ -1,4 +1,4 @@
-name: Albino
+name: Murph
 options:
   bundleIdPrefix: com.hainguyen
   deploymentTarget:
@@ -19,39 +19,39 @@ settings:
     DEVELOPMENT_TEAM: ""
 
 targets:
-  Albino:
+  Murph:
     type: application
     platform: iOS
     deploymentTarget: "26.0"
     sources:
-      - path: Albino
+      - path: Murph
         excludes:
           - "**/*.plist"
           - "**/*.entitlements"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.hainguyen.albino
-        INFOPLIST_FILE: Albino/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Albino/Albino.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.hainguyen.murph
+        INFOPLIST_FILE: Murph/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Murph/Murph.entitlements
         ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
         SWIFT_EMIT_LOC_STRINGS: "YES"
     dependencies:
-      - target: AlbinoShareExtension
+      - target: MurphShareExtension
         embed: true
         codeSign: false
 
-  AlbinoShareExtension:
+  MurphShareExtension:
     type: app-extension
     platform: iOS
     deploymentTarget: "26.0"
     sources:
-      - path: AlbinoShareExtension
+      - path: MurphShareExtension
         excludes:
           - "**/*.plist"
           - "**/*.entitlements"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.hainguyen.albino.share
-        INFOPLIST_FILE: AlbinoShareExtension/Info.plist
-        CODE_SIGN_ENTITLEMENTS: AlbinoShareExtension/AlbinoShareExtension.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.hainguyen.murph.share
+        INFOPLIST_FILE: MurphShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MurphShareExtension/MurphShareExtension.entitlements
         SKIP_INSTALL: "YES"

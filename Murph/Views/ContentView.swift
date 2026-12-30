@@ -81,7 +81,7 @@ struct ContentView: View {
     private var headerBar: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Albino")
+                Text("Murph")
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
                 Text("7 nền tảng • No JIT • AVFoundation")
@@ -224,7 +224,7 @@ struct ContentView: View {
                     Text("Chưa có mục tải nào")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white.opacity(0.75))
-                    Text("Dán link ở trên hoặc dùng Share Sheet từ ứng dụng khác để gửi thẳng vào Albino.")
+                    Text("Dán link ở trên hoặc dùng Share Sheet từ ứng dụng khác để gửi thẳng vào Murph.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
                         .multilineTextAlignment(.center)

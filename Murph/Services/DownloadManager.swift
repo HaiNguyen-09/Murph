@@ -217,7 +217,7 @@ final class DownloadManager: ObservableObject {
                     fileExtension: finalExt
                 )
                 setSavedAudio(id: id, url: savedURL)
-                updateStatus(id: id, .completed(summary: "Đã lưu audio vào Tệp/Albino Audio"))
+                updateStatus(id: id, .completed(summary: "Đã lưu audio vào Tệp/Murph Audio"))
             }
         } catch {
             updateStatus(id: id, .failed(message: error.localizedDescription))

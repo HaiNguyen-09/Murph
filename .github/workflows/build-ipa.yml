@@ -33,12 +33,13 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build Albino (unsigned iphoneos Release)
+      - name: Build Murph (unsigned iphoneos Release)
         run: |
-          set -o pipefail
+          mkdir -p build
+          set +e
           xcodebuild \
-            -project Albino.xcodeproj \
-            -scheme Albino \
+            -project Murph.xcodeproj \
+            -scheme Murph \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
@@ -47,24 +48,33 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build > build/xcodebuild.log 2>&1
+          EXIT_CODE=$?
+          set -e
+          cat build/xcodebuild.log
+          if [ $EXIT_CODE -ne 0 ]; then
+            grep -E "error:" build/xcodebuild.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit $EXIT_CODE
+          fi
 
-      - name: Package Albino.ipa
+      - name: Package Murph.ipa
         run: |
-          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Albino.app"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Murph.app"
           if [ ! -d "$APP_PATH" ]; then
-            echo "Albino.app not found at $APP_PATH"
+            echo "Murph.app not found at $APP_PATH"
             exit 1
           fi
           mkdir -p build/Payload
-          cp -R "$APP_PATH" build/Payload/Albino.app
+          cp -R "$APP_PATH" build/Payload/Murph.app
           cd build
-          zip -r -9 Albino.ipa Payload
-          ls -lh Albino.ipa
+          zip -r -9 Murph.ipa Payload
+          ls -lh Murph.ipa
 
-      - name: Upload Albino.ipa artifact
+      - name: Upload Murph.ipa artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Albino-unsigned-ipa
-          path: build/Albino.ipa
+          name: Murph-unsigned-ipa
+          path: build/Murph.ipa
           retention-days: 14
