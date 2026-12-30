@@ -408,7 +408,7 @@ final class YouTubeExtractor: MediaExtractor {
             return nil
         }
 
-        let clientDict: [String: Any] = [
+        var clientDict: [String: Any] = [
             "clientName": profile.name,
             "clientVersion": profile.version,
             "hl": "en",
